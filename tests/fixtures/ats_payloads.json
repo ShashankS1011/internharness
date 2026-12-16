@@ -1,0 +1,176 @@
+{
+  "greenhouse": {
+    "source_key": "greenhouse:8314961",
+    "board": [
+      "FanDuel",
+      "greenhouse",
+      "fanduel"
+    ],
+    "expected": {
+      "role_family": "Other",
+      "us_flag": "Non-US",
+      "url": "https://www.fanduel.careers/open-positions?gh_jid=8314961",
+      "term_guess": "summer 2027"
+    },
+    "payload": {
+      "jobs": [
+        {
+          "id": 8314961,
+          "title": "Canada Commercial Co-Op - Winter/Summer 2027",
+          "location": {
+            "name": "Toronto, Ontario, Canada"
+          },
+          "first_published": "2026-10-22T14:11:14-04:00",
+          "updated_at": "2026-12-02T13:52:11-05:00",
+          "absolute_url": "https://www.fanduel.careers/open-positions?gh_jid=8314961"
+        }
+      ]
+    }
+  },
+  "lever": {
+    "source_key": "lever:08c1f591-5bcc-4f1e-b2b6-dddf40a8bdf9",
+    "board": [
+      "Kaiko",
+      "lever",
+      "kaiko",
+      "eu"
+    ],
+    "expected": {
+      "role_family": "AI/ML",
+      "us_flag": "Non-US",
+      "url": "https://jobs.eu.lever.co/kaiko/08c1f591-5bcc-4f1e-b2b6-dddf40a8bdf9",
+      "term_guess": null
+    },
+    "payload": [
+      {
+        "id": "08c1f591-5bcc-4f1e-b2b6-dddf40a8bdf9",
+        "text": "AI Business Operations Intern",
+        "categories": {
+          "allLocations": [
+            "Paris"
+          ]
+        },
+        "createdAt": 1794303783661,
+        "hostedUrl": "https://jobs.eu.lever.co/kaiko/08c1f591-5bcc-4f1e-b2b6-dddf40a8bdf9"
+      }
+    ]
+  },
+  "ashby": {
+    "source_key": "ashby:2c147ccb-2557-40f8-aab9-64422cef220c",
+    "board": [
+      "Replit",
+      "ashby",
+      "replit"
+    ],
+    "expected": {
+      "role_family": "Other",
+      "us_flag": "US",
+      "url": "https://jobs.ashbyhq.com/replit/2c147ccb-2557-40f8-aab9-64422cef220c",
+      "term_guess": null
+    },
+    "payload": {
+      "jobs": [
+        {
+          "title": "Cohort 0 ",
+          "location": "Foster City, CA",
+          "employmentType": "Intern",
+          "address": {
+            "postalAddress": {
+              "addressCountry": "USA"
+            }
+          },
+          "isListed": true,
+          "publishedAt": "2026-09-05T00:36:06.848+00:00",
+          "jobUrl": "https://jobs.ashbyhq.com/replit/2c147ccb-2557-40f8-aab9-64422cef220c"
+        }
+      ]
+    }
+  },
+  "smartrecruiters": {
+    "source_key": "smartrecruiters:744000165845470",
+    "board": [
+      "Oxfam International",
+      "smartrecruiters",
+      "OxfamAmerica2"
+    ],
+    "expected": {
+      "role_family": "Other",
+      "us_flag": "US",
+      "url": "https://jobs.smartrecruiters.com/OxfamAmerica2/744000165845470",
+      "term_guess": null
+    },
+    "payload": {
+      "totalFound": 1,
+      "content": [
+        {
+          "id": "744000165845470",
+          "uuid": "ab0aa2e5-9fb2-49a8-9089-cb85effd6653",
+          "name": "Institutional Fundraising and Partnerships Intern",
+          "releasedDate": "2026-12-07T21:36:35.161Z",
+          "location": {
+            "city": "Washington",
+            "region": "DC",
+            "country": "us"
+          }
+        }
+      ]
+    }
+  },
+  "workable": {
+    "source_key": "workable:9f465a2e1a",
+    "board": [
+      "ConnectPrep",
+      "workable",
+      "connectprep"
+    ],
+    "expected": {
+      "role_family": "Data",
+      "us_flag": "US",
+      "url": "https://apply.workable.com/connectprep/j/9F465A2E1A",
+      "term_guess": null
+    },
+    "payload": {
+      "total": 1,
+      "results": [
+        {
+          "shortcode": "9F465A2E1A",
+          "title": "Data Analyst Internship",
+          "location": {
+            "city": "Washington",
+            "region": "District of Columbia",
+            "country": "United States"
+          },
+          "published": "2026-11-25T00:00:00.000Z",
+          "url": "https://apply.workable.com/connectprep/j/9F465A2E1A/"
+        }
+      ]
+    }
+  },
+  "workday": {
+    "source_key": "workday:draftkings:jr15359",
+    "board": [
+      "DraftKings",
+      "workday",
+      "draftkings",
+      "wd1",
+      "Campus_Career_Portal"
+    ],
+    "expected": {
+      "role_family": "Other",
+      "us_flag": "US",
+      "url": "https://draftkings.wd1.myworkdayjobs.com/Campus_Career_Portal/job/Boston-MA/Production-Co-Op_JR15359",
+      "term_guess": null
+    },
+    "payload": {
+      "total": 1,
+      "jobPostings": [
+        {
+          "title": "Production Co-Op",
+          "locationsText": "Boston, MA",
+          "externalPath": "/job/Boston-MA/Production-Co-Op_JR15359",
+          "postedOn": "Posted 22 Days Ago"
+        }
+      ]
+    }
+  }
+}

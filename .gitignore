@@ -1,0 +1,29 @@
+# Python environments & caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+
+# OS & editor files
+.DS_Store
+
+# Local runtime state, shards, and scratch directories
+shards/
+data/
+state.json
+descriptions.jsonl.gz
+seed_history.json
+.tmp/
+
+# Private history inputs (keep the tracked board registries)
+history.csv
+*.csv
+!boards.csv
+!internharness/boards.csv

@@ -1,0 +1,1300 @@
+{
+  "meta": {
+    "generated_at": "2026-12-16T08:40:00+00:00",
+    "boards_ok": {
+      "ashby": 47
+    },
+    "boards_total": {
+      "ashby": 47
+    }
+  },
+  "postings": [
+    {
+      "id": "ashby:goventi:03956e2b-b6b7-4376-b1aa-3eca77187102",
+      "company": "GoVenti",
+      "title": "Autonomous Vehicle Simulation Engineer Intern",
+      "location": "Singapore",
+      "url": "https://jobs.ashbyhq.com/GoVenti/03956e2b-b6b7-4376-b1aa-3eca77187102",
+      "ats": "ashby",
+      "first_seen_at": "2025-01-09T02:24:19.059+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2025-01-09T02:24:19.059+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "Non-US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:ellipsislabs:02136b22-35b1-4b3d-8bef-567c3380a849",
+      "company": "Ellipsis Labs",
+      "title": "Software Engineer - 2027 Interns",
+      "location": "New York, New York",
+      "url": "https://jobs.ashbyhq.com/ellipsislabs/02136b22-35b1-4b3d-8bef-567c3380a849",
+      "ats": "ashby",
+      "first_seen_at": "2026-03-26T19:40:01.700+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-03-26T19:40:01.700+00:00",
+      "term_guess": "summer_2027",
+      "role_family": "CS",
+      "us_flag": "US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:deft-ai:0d16afe8-30a9-43df-90d5-ccba1cb97b69",
+      "company": "Deft AI",
+      "title": "Electrical Engineer Intern (Spring-Summer 2026)",
+      "location": "San Francisco",
+      "url": "https://jobs.ashbyhq.com/deft-ai/0d16afe8-30a9-43df-90d5-ccba1cb97b69",
+      "ats": "ashby",
+      "first_seen_at": "2026-04-15T23:13:08.470+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-04-15T23:13:08.470+00:00",
+      "term_guess": "summer_2026",
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {
+        "term": {
+          "v": "summer_2026",
+          "src": "rules",
+          "ev": "summer 2026"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:phonely:060fbc8c-8392-41c2-8350-9b4e5b46ca61",
+      "company": "Phonely",
+      "title": "Content Marketing Intern",
+      "location": "San Francisco, California",
+      "url": "https://jobs.ashbyhq.com/phonely/060fbc8c-8392-41c2-8350-9b4e5b46ca61",
+      "ats": "ashby",
+      "first_seen_at": "2026-05-11T23:16:39.720+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-05-11T23:16:39.720+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:aptura:046cb4de-4ffa-4e8a-b7ce-9642957016ad",
+      "company": "Aptura",
+      "title": "Ex-IB MBA Intern",
+      "location": "London",
+      "url": "https://jobs.ashbyhq.com/aptura/046cb4de-4ffa-4e8a-b7ce-9642957016ad",
+      "ats": "ashby",
+      "first_seen_at": "2026-06-11T16:39:14.570+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-06-11T16:39:14.570+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "Non-US",
+      "tags": {
+        "degree": {
+          "v": [
+            "masters"
+          ],
+          "src": "rules",
+          "ev": "Ex-IB MBA Intern"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:enpal:01d697a0-6c0c-4e2e-8bd1-296c71e4494a",
+      "company": "Enpal",
+      "title": "Growth Intern (w/m/d)",
+      "location": "Berlin",
+      "url": "https://jobs.ashbyhq.com/enpal/01d697a0-6c0c-4e2e-8bd1-296c71e4494a",
+      "ats": "ashby",
+      "first_seen_at": "2026-06-24T08:07:18.495+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-06-24T08:07:18.495+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "Non-US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:hubs.is:00dc1010-f699-4f43-822b-fdfa57a0da8a",
+      "company": "Hubs.is",
+      "title": "Product Intern",
+      "location": "Remote, US",
+      "url": "https://jobs.ashbyhq.com/Hubs.is/00dc1010-f699-4f43-822b-fdfa57a0da8a",
+      "ats": "ashby",
+      "first_seen_at": "2026-07-12T02:26:28.479+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-07-12T02:26:28.479+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {
+        "work_mode": {
+          "v": "remote",
+          "src": "rules",
+          "ev": "Remote, US"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:yotta:09821a51-fbe6-42a7-a566-0d2b5d40fae3",
+      "company": "Yotta Labs",
+      "title": "Research Engineer Intern - AI Systems",
+      "location": "United States, Hong Kong, Canada, Singapore",
+      "url": "https://jobs.ashbyhq.com/yotta/09821a51-fbe6-42a7-a566-0d2b5d40fae3",
+      "ats": "ashby",
+      "first_seen_at": "2026-08-02T16:29:42.695+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-08-02T16:29:42.695+00:00",
+      "term_guess": null,
+      "role_family": "AI/ML",
+      "us_flag": "Mixed",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:fab2:0c4dc4f4-01c9-4138-a666-e7234cda7e95",
+      "company": "Fab2",
+      "title": "Fab Software Engineering Intern - Winter",
+      "location": "Austin, San Francisco Office",
+      "url": "https://jobs.ashbyhq.com/Fab2/0c4dc4f4-01c9-4138-a666-e7234cda7e95",
+      "ats": "ashby",
+      "first_seen_at": "2026-08-28T01:45:08.376+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-08-28T01:45:08.376+00:00",
+      "term_guess": "winter_2027",
+      "role_family": "CS",
+      "us_flag": "US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:blocktech:0b610536-94c4-4a42-b937-c163ea2cc8a1",
+      "company": "BlockTech",
+      "title": "Software Engineer | Internship | Summer '27",
+      "location": "Singapore",
+      "url": "https://jobs.ashbyhq.com/blocktech/0b610536-94c4-4a42-b937-c163ea2cc8a1",
+      "ats": "ashby",
+      "first_seen_at": "2026-08-28T15:25:13.441+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-08-28T15:25:13.441+00:00",
+      "term_guess": "summer_2027",
+      "role_family": "CS",
+      "us_flag": "Non-US",
+      "tags": {
+        "term": {
+          "v": "summer_2027",
+          "src": "rules",
+          "ev": "summer 2027"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:hadrian-automation:02e33109-08c5-4db7-8881-67294c172584",
+      "company": "Hadrian",
+      "title": "Robotics Engineer Intern",
+      "location": "Los Angeles, CA, San Francisco Bay Area, CA",
+      "url": "https://jobs.ashbyhq.com/hadrian-automation/02e33109-08c5-4db7-8881-67294c172584",
+      "ats": "ashby",
+      "first_seen_at": "2026-09-02T21:47:12.152+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-09-02T21:47:12.152+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {
+        "citizenship": {
+          "v": "required",
+          "src": "rules",
+          "ev": "citizenship required"
+        },
+        "class_years": {
+          "v": [
+            2027,
+            2028
+          ],
+          "src": "rules",
+          "ev": "graduation date between December 2027 and June 2028"
+        },
+        "degree": {
+          "v": [
+            "bachelors",
+            "masters"
+          ],
+          "src": "rules",
+          "ev": "pursuing a Bachelor's or Master's"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:afterquery:00cd591f-6894-4259-83b6-36c999351dde",
+      "company": "AfterQuery",
+      "title": "AI/ML Research Intern",
+      "location": "San Francisco",
+      "url": "https://jobs.ashbyhq.com/AfterQuery/00cd591f-6894-4259-83b6-36c999351dde",
+      "ats": "ashby",
+      "first_seen_at": "2026-09-12T04:52:52.579+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-09-12T04:52:52.579+00:00",
+      "term_guess": null,
+      "role_family": "AI/ML",
+      "us_flag": "US",
+      "tags": {
+        "degree": {
+          "v": [
+            "bachelors",
+            "masters"
+          ],
+          "src": "rules",
+          "ev": "enrolled in undergraduate or masters"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:gecko-robotics:07b4bc1b-500f-493c-ab28-383b543a3e85",
+      "company": "Gecko Robotics",
+      "title": "Test & Reliability Engineering Intern",
+      "location": "Pittsburgh",
+      "url": "https://jobs.ashbyhq.com/gecko-robotics/07b4bc1b-500f-493c-ab28-383b543a3e85",
+      "ats": "ashby",
+      "first_seen_at": "2026-09-15T15:22:39.833+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-09-15T15:22:39.833+00:00",
+      "term_guess": "summer_2027",
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {
+        "class_years": {
+          "v": [
+            2027,
+            2028
+          ],
+          "src": "rules",
+          "ev": "graduation date between December 2027 and May 2028"
+        },
+        "degree": {
+          "v": [
+            "bachelors",
+            "masters"
+          ],
+          "src": "rules",
+          "ev": "pursuing a bachelor’s or master"
+        },
+        "term": {
+          "v": "summer_2027",
+          "src": "rules",
+          "ev": "summer 2027"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:rilla:0e111ca4-3837-43d2-8507-6030a0dc32d9",
+      "company": "Rilla",
+      "title": "Software Engineering Intern, 2028 Grads",
+      "location": "New York City",
+      "url": "https://jobs.ashbyhq.com/rilla/0e111ca4-3837-43d2-8507-6030a0dc32d9",
+      "ats": "ashby",
+      "first_seen_at": "2026-09-15T18:27:02.877+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-09-15T18:27:02.877+00:00",
+      "term_guess": null,
+      "role_family": "CS",
+      "us_flag": "US",
+      "tags": {
+        "class_years": {
+          "v": [
+            2028
+          ],
+          "src": "rules",
+          "ev": "Software Engineering Intern, 2028 Grads"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:gecko-robotics:01138338-ff3c-4982-8ba3-5401386bf082",
+      "company": "Gecko Robotics",
+      "title": "Full Stack Software Engineering Intern",
+      "location": "New York City",
+      "url": "https://jobs.ashbyhq.com/gecko-robotics/01138338-ff3c-4982-8ba3-5401386bf082",
+      "ats": "ashby",
+      "first_seen_at": "2026-09-16T13:16:37.228+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-09-16T13:16:37.228+00:00",
+      "term_guess": "summer_2027",
+      "role_family": "CS",
+      "us_flag": "US",
+      "tags": {
+        "class_years": {
+          "v": [
+            2027,
+            2028
+          ],
+          "src": "rules",
+          "ev": "graduation date between December 2027 and May 2028"
+        },
+        "degree": {
+          "v": [
+            "bachelors",
+            "masters"
+          ],
+          "src": "rules",
+          "ev": "pursuing a bachelor’s or master"
+        },
+        "term": {
+          "v": "summer_2027",
+          "src": "rules",
+          "ev": "summer 2027"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:physicalintelligence:0bcf909e-b38b-4276-91a1-e55c4c56a33a",
+      "company": "Physical Intelligence",
+      "title": "Mechatronics Intern",
+      "location": "San Francisco",
+      "url": "https://jobs.ashbyhq.com/physicalintelligence/0bcf909e-b38b-4276-91a1-e55c4c56a33a",
+      "ats": "ashby",
+      "first_seen_at": "2026-09-17T02:56:29.604+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-09-17T02:56:29.604+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:wayve:05c6e89d-7e3f-4674-a0ba-ba3e151441fc",
+      "company": "Wayve",
+      "title": "Research Scientist Intern - Reward Models & Reinforcement Learning",
+      "location": "London, United Kingdom",
+      "url": "https://jobs.ashbyhq.com/wayve/05c6e89d-7e3f-4674-a0ba-ba3e151441fc",
+      "ats": "ashby",
+      "first_seen_at": "2026-10-15T12:12:51.085+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-10-15T12:12:51.085+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "Non-US",
+      "tags": {
+        "degree": {
+          "v": [
+            "masters",
+            "phd"
+          ],
+          "src": "rules",
+          "ev": "pursuing a PhD or research Master's"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:melotech:011cb274-6822-446f-a85e-c84ab59d46a0",
+      "company": "Melotech",
+      "title": "Growth Associate (Intern)",
+      "location": "Berlin, New York, London",
+      "url": "https://jobs.ashbyhq.com/melotech/011cb274-6822-446f-a85e-c84ab59d46a0",
+      "ats": "ashby",
+      "first_seen_at": "2026-10-15T19:41:27.336+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-10-15T19:41:27.336+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "Mixed",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:illumio:09d4895b-6de4-4d22-bbc3-aa45f2b24260",
+      "company": "Illumio",
+      "title": "Security Research, Intern",
+      "location": "Sunnyvale, California - HQ",
+      "url": "https://jobs.ashbyhq.com/illumio/09d4895b-6de4-4d22-bbc3-aa45f2b24260",
+      "ats": "ashby",
+      "first_seen_at": "2026-10-20T21:12:47.811+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-10-20T21:12:47.811+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {
+        "sponsorship": {
+          "v": "not_offered",
+          "src": "rules",
+          "ev": "no sponsorship"
+        },
+        "class_years": {
+          "v": [
+            2027
+          ],
+          "src": "rules",
+          "ev": "graduation date in Winter 2027"
+        },
+        "degree": {
+          "v": [
+            "bachelors",
+            "masters"
+          ],
+          "src": "rules",
+          "ev": "enrolled in a full-time Bachelor’s or Master"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:skydio:05f020b1-9023-49c5-bac4-42dbd8552d3a",
+      "company": "Skydio",
+      "title": "Autonomy Engineer Intern, Simulation & Robotics, 2027 (Zurich)",
+      "location": "Zurich, Switzerland",
+      "url": "https://jobs.ashbyhq.com/skydio/05f020b1-9023-49c5-bac4-42dbd8552d3a",
+      "ats": "ashby",
+      "first_seen_at": "2026-10-26T16:16:01.929+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-10-26T16:16:01.929+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "Non-US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:shield:043c739e-ff80-4faa-b2be-5d1e96768dfa",
+      "company": "Shield AI",
+      "title": "Summer 2027 - Advanced Manufacturing Engineering Intern",
+      "location": "Dallas, TX, US, Seattle, WA, US",
+      "url": "https://jobs.ashbyhq.com/shield/043c739e-ff80-4faa-b2be-5d1e96768dfa",
+      "ats": "ashby",
+      "first_seen_at": "2026-10-27T15:40:05.429+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-10-27T15:40:05.429+00:00",
+      "term_guess": "summer_2027",
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {
+        "class_years": {
+          "v": [
+            2027
+          ],
+          "src": "rules",
+          "ev": "graduate in December 2027"
+        },
+        "degree": {
+          "v": [
+            "bachelors",
+            "masters"
+          ],
+          "src": "rules",
+          "ev": "pursuing a Bachelor’s or master"
+        },
+        "term": {
+          "v": "summer_2027",
+          "src": "rules",
+          "ev": "summer 2027"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:mercor:049bd532-6fb7-4ae6-85a1-788dd31a14ca",
+      "company": "Mercor",
+      "title": "Research Engineer Intern - Environments, Data and Post-Training",
+      "location": "San Francisco",
+      "url": "https://jobs.ashbyhq.com/mercor/049bd532-6fb7-4ae6-85a1-788dd31a14ca",
+      "ats": "ashby",
+      "first_seen_at": "2026-10-27T23:21:20.365+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-10-27T23:21:20.365+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:base-power:0594dd17-1291-4802-90fb-14e0d775d2d6",
+      "company": "Base Power",
+      "title": "Manufacturing Test Engineering Intern",
+      "location": "Austin, TX",
+      "url": "https://jobs.ashbyhq.com/base-power/0594dd17-1291-4802-90fb-14e0d775d2d6",
+      "ats": "ashby",
+      "first_seen_at": "2026-10-30T18:22:49.383+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-10-30T18:22:49.383+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:antares:0ba5a72f-35b5-451e-b05a-8f96c9d3101e",
+      "company": "Antares Nuclear",
+      "title": "Government Affairs Intern",
+      "location": "DC",
+      "url": "https://jobs.ashbyhq.com/Antares/0ba5a72f-35b5-451e-b05a-8f96c9d3101e",
+      "ats": "ashby",
+      "first_seen_at": "2026-10-31T00:25:30.553+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-10-31T00:25:30.553+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "Unknown",
+      "tags": {
+        "degree": {
+          "v": [
+            "bachelors"
+          ],
+          "src": "rules",
+          "ev": "pursuing an undergraduate"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:astro-mechanica:06ecc8a2-5153-4257-8e54-eb9326a31982",
+      "company": "Astro Mechanica",
+      "title": "Test Engineering Intern",
+      "location": "East Bay Area",
+      "url": "https://jobs.ashbyhq.com/Astro-Mechanica/06ecc8a2-5153-4257-8e54-eb9326a31982",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-02T20:06:57.690+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-02T20:06:57.690+00:00",
+      "term_guess": "summer_2027",
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {
+        "degree": {
+          "v": [
+            "bachelors"
+          ],
+          "src": "rules",
+          "ev": "pursuing a Bachelor"
+        },
+        "term": {
+          "v": "summer_2027",
+          "src": "rules",
+          "ev": "summer 2027"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:astro-mechanica:0916ad59-846f-4635-a68a-276da216a906",
+      "company": "Astro Mechanica",
+      "title": "Electrical/Avionics Engineering Intern",
+      "location": "San Francisco",
+      "url": "https://jobs.ashbyhq.com/Astro-Mechanica/0916ad59-846f-4635-a68a-276da216a906",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-02T20:07:01.003+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-02T20:07:01.003+00:00",
+      "term_guess": "summer_2027",
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {
+        "degree": {
+          "v": [
+            "bachelors"
+          ],
+          "src": "rules",
+          "ev": "pursuing a Bachelor"
+        },
+        "term": {
+          "v": "summer_2027",
+          "src": "rules",
+          "ev": "summer 2027"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:taaraconnect:06d29a2a-9913-4c52-b1ba-9236ca086acb",
+      "company": "Taara",
+      "title": "Optical PLL Research Intern",
+      "location": "Sunnyvale, CA",
+      "url": "https://jobs.ashbyhq.com/taaraconnect/06d29a2a-9913-4c52-b1ba-9236ca086acb",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-04T01:27:13.578+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-04T01:27:13.578+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {
+        "degree": {
+          "v": [
+            "masters",
+            "phd"
+          ],
+          "src": "rules",
+          "ev": "pursuing a Master's or PhD"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:etched:05d67dff-a7a4-4ece-a809-3200d95e7440",
+      "company": "Etched",
+      "title": "IA Research Engineer Intern",
+      "location": "San Jose",
+      "url": "https://jobs.ashbyhq.com/Etched/05d67dff-a7a4-4ece-a809-3200d95e7440",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-04T02:39:25.525+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-04T02:39:25.525+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:lio:0878198a-6899-4a3c-9558-dedddeac14aa",
+      "company": "Lio",
+      "title": "Founders Associate Internship - CEO Office (all genders)",
+      "location": "Munich Office",
+      "url": "https://jobs.ashbyhq.com/lio/0878198a-6899-4a3c-9558-dedddeac14aa",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-04T08:50:37.228+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-04T08:50:37.228+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "Non-US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:lio:02d110a7-4ffa-4234-a451-158971d1b30a",
+      "company": "Lio",
+      "title": "Growth Associate Intern (all genders)",
+      "location": "Munich Office",
+      "url": "https://jobs.ashbyhq.com/lio/02d110a7-4ffa-4234-a451-158971d1b30a",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-04T08:51:03.345+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-04T08:51:03.345+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "Non-US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:niural:0daacf58-a15d-4c6f-bfa0-0fc069e4956e",
+      "company": "Niural",
+      "title": "AI Product Operator Intern",
+      "location": "New York City",
+      "url": "https://jobs.ashbyhq.com/Niural/0daacf58-a15d-4c6f-bfa0-0fc069e4956e",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-06T16:54:35.405+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-06T16:54:35.405+00:00",
+      "term_guess": null,
+      "role_family": "AI/ML",
+      "us_flag": "US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:backmarket:09ecb805-3072-4e44-a66b-17c4bdb738f5",
+      "company": "Back Market",
+      "title": "Software Engineer Intern",
+      "location": "Barcelona",
+      "url": "https://jobs.ashbyhq.com/backmarket/09ecb805-3072-4e44-a66b-17c4bdb738f5",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-06T17:01:22.973+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-06T17:01:22.973+00:00",
+      "term_guess": null,
+      "role_family": "CS",
+      "us_flag": "Unknown",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:parspec:0a897c21-0df7-40ba-85f2-694bf6678504",
+      "company": "Parspec",
+      "title": "Applied AI Engineer Intern",
+      "location": "Hybrid - San Mateo, California",
+      "url": "https://jobs.ashbyhq.com/parspec/0a897c21-0df7-40ba-85f2-694bf6678504",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-06T22:53:19.422+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-06T22:53:19.422+00:00",
+      "term_guess": null,
+      "role_family": "AI/ML",
+      "us_flag": "US",
+      "tags": {
+        "work_mode": {
+          "v": "hybrid",
+          "src": "rules",
+          "ev": "Hybrid - San Mateo, California"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:shield:0591cbb2-aa91-4421-8746-6074b0c7e5e7",
+      "company": "Shield AI",
+      "title": "June 2027 Co-Op - Component Engineer - 5955",
+      "location": "Seattle, WA, US",
+      "url": "https://jobs.ashbyhq.com/shield/0591cbb2-aa91-4421-8746-6074b0c7e5e7",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-11T23:33:47.612+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-11T23:33:47.612+00:00",
+      "term_guess": "summer_2027",
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:reliable-robotics:0af72d5a-87b7-49a1-b49e-424d28758c9e",
+      "company": "Reliable Robotics",
+      "title": "Hardware Test Engineering Intern (Summer 2027)",
+      "location": "Mountain View, CA",
+      "url": "https://jobs.ashbyhq.com/reliable-robotics/0af72d5a-87b7-49a1-b49e-424d28758c9e",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-13T17:55:13.003+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-13T17:55:13.003+00:00",
+      "term_guess": "summer_2027",
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {
+        "term": {
+          "v": "summer_2027",
+          "src": "rules",
+          "ev": "summer 2027"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:reliable-robotics:0cd44e07-169f-4664-bf31-cded94b93deb",
+      "company": "Reliable Robotics",
+      "title": "Flight Simulation Engineering Intern (Summer 2027)",
+      "location": "Mountain View, CA",
+      "url": "https://jobs.ashbyhq.com/reliable-robotics/0cd44e07-169f-4664-bf31-cded94b93deb",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-13T18:33:10.523+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-13T18:33:10.523+00:00",
+      "term_guess": "summer_2027",
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {
+        "degree": {
+          "v": [
+            "bachelors"
+          ],
+          "src": "rules",
+          "ev": "pursuing an undergraduate"
+        },
+        "term": {
+          "v": "summer_2027",
+          "src": "rules",
+          "ev": "summer 2027"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:aurora-operations-inc:058e3b3a-dd13-4736-84a8-b19d5de2c9f5",
+      "company": "Aurora Innovation",
+      "title": "Safety & Systems Engineering Intern",
+      "location": "Mountain View, CA, Pittsburgh, PA",
+      "url": "https://jobs.ashbyhq.com/aurora-operations-inc/058e3b3a-dd13-4736-84a8-b19d5de2c9f5",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-19T03:31:38.921+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-19T03:31:38.921+00:00",
+      "term_guess": "summer_2027",
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {
+        "degree": {
+          "v": [
+            "masters",
+            "phd"
+          ],
+          "src": "rules",
+          "ev": "pursuing a Master's or PhD"
+        },
+        "term": {
+          "v": "summer_2027",
+          "src": "rules",
+          "ev": "summer 2027"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:regent:068d624a-7ff2-4023-b98c-0de32a84a03a",
+      "company": "REGENT",
+      "title": "Quality Intern",
+      "location": "North Kingstown, Rhode Island, USA",
+      "url": "https://jobs.ashbyhq.com/REGENT/068d624a-7ff2-4023-b98c-0de32a84a03a",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-21T00:15:31.762+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-21T00:15:31.762+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:first-resonance:0c88b508-432d-442d-aa5f-486e08aaf5a7",
+      "company": "First Resonance",
+      "title": "Software Engineering Intern, Platform (Summer 2027)",
+      "location": "Los Angeles",
+      "url": "https://jobs.ashbyhq.com/first-resonance/0c88b508-432d-442d-aa5f-486e08aaf5a7",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-23T05:47:51.426+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-23T05:47:51.426+00:00",
+      "term_guess": "summer_2027",
+      "role_family": "CS",
+      "us_flag": "US",
+      "tags": {
+        "degree": {
+          "v": [
+            "bachelors",
+            "masters"
+          ],
+          "src": "rules",
+          "ev": "pursuing a bachelor's or master's"
+        },
+        "term": {
+          "v": "summer_2027",
+          "src": "rules",
+          "ev": "summer 2027"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:regent:08ac6d73-7187-425d-b204-f2f62f60c0c6",
+      "company": "REGENT",
+      "title": "Design Co-Op (Spring)",
+      "location": "North Kingstown, Rhode Island, USA",
+      "url": "https://jobs.ashbyhq.com/REGENT/08ac6d73-7187-425d-b204-f2f62f60c0c6",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-24T23:47:08.800+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-24T23:47:08.800+00:00",
+      "term_guess": "spring_2027",
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {
+        "term": {
+          "v": "spring_2027",
+          "src": "rules",
+          "ev": "Design Co-Op (Spring)"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:aptura:0c0de1af-340e-4442-a5c4-a82792771480",
+      "company": "Aptura",
+      "title": "LBS Winter Intern",
+      "location": "London",
+      "url": "https://jobs.ashbyhq.com/aptura/0c0de1af-340e-4442-a5c4-a82792771480",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-25T17:24:08.898+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-25T17:24:08.898+00:00",
+      "term_guess": "winter_2027",
+      "role_family": "Other",
+      "us_flag": "Non-US",
+      "tags": {
+        "term": {
+          "v": "winter_2027",
+          "src": "rules",
+          "ev": "LBS Winter Intern"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:meshy:0b471661-131a-4a91-9ae0-5a99bef62591",
+      "company": "Meshy",
+      "title": "Marketing Intern, North America (B2B Events & Growth)",
+      "location": "Bay Area Office",
+      "url": "https://jobs.ashbyhq.com/meshy/0b471661-131a-4a91-9ae0-5a99bef62591",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-26T01:17:39.561+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-26T01:17:39.561+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:meshy:06b8383e-4715-4947-b3f2-a52efeac80e0",
+      "company": "Meshy",
+      "title": "Marketing Intern, Europe (B2B Events & Growth)",
+      "location": "Europe",
+      "url": "https://jobs.ashbyhq.com/meshy/06b8383e-4715-4947-b3f2-a52efeac80e0",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-26T01:27:31.730+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-26T01:27:31.730+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "Unknown",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:vital-lyfe:0a604bb1-8230-45fa-8f65-5101e5774a8c",
+      "company": "Vital Lyfe",
+      "title": "Supply Chain Engineer Internship - Summer 2027",
+      "location": "Los Angeles - Greater Area",
+      "url": "https://jobs.ashbyhq.com/vital-lyfe/0a604bb1-8230-45fa-8f65-5101e5774a8c",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-26T04:35:02.728+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-26T04:35:02.728+00:00",
+      "term_guess": "summer_2027",
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {
+        "term": {
+          "v": "summer_2027",
+          "src": "rules",
+          "ev": "summer 2027"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:blacksmith:0536033c-4e6a-4aa5-8418-d412a4ae6374",
+      "company": "Blacksmith",
+      "title": "Software Engineering Intern",
+      "location": "New York City",
+      "url": "https://jobs.ashbyhq.com/Blacksmith/0536033c-4e6a-4aa5-8418-d412a4ae6374",
+      "ats": "ashby",
+      "first_seen_at": "2026-11-30T17:30:18.328+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-11-30T17:30:18.328+00:00",
+      "term_guess": null,
+      "role_family": "CS",
+      "us_flag": "US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:barnes:08c075ed-d5f4-4c4d-88d4-3f73b05b42cd",
+      "company": "Barnes & Thornburg",
+      "title": "2L Summer Associate",
+      "location": "Research Triangle Park",
+      "url": "https://jobs.ashbyhq.com/barnes/08c075ed-d5f4-4c4d-88d4-3f73b05b42cd",
+      "ats": "ashby",
+      "first_seen_at": "2026-12-01T14:35:33.629+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-12-01T14:35:33.629+00:00",
+      "term_guess": "summer_2028",
+      "role_family": "Other",
+      "us_flag": "Unknown",
+      "tags": {
+        "term": {
+          "v": "summer_2028",
+          "src": "rules",
+          "ev": "summer 2028"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:vocca:02763f50-d6cd-4082-b379-21dc2ba39faf",
+      "company": "Vocca",
+      "title": "Care Operations Strategist - End-of-studies internship (1,8K€/month)",
+      "location": "Paris",
+      "url": "https://jobs.ashbyhq.com/vocca/02763f50-d6cd-4082-b379-21dc2ba39faf",
+      "ats": "ashby",
+      "first_seen_at": "2026-12-03T10:55:09.673+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-12-03T10:55:09.673+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "Non-US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:regent:0b323eda-0f0e-4e8f-bb02-d576f319c3b1",
+      "company": "REGENT",
+      "title": "Product Strategy Intern",
+      "location": "North Kingstown, Rhode Island, USA",
+      "url": "https://jobs.ashbyhq.com/REGENT/0b323eda-0f0e-4e8f-bb02-d576f319c3b1",
+      "ats": "ashby",
+      "first_seen_at": "2026-12-04T02:26:31.153+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-12-04T02:26:31.153+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:voodoo:09bf5635-28f3-4644-a942-93f23e1019ab",
+      "company": "Voodoo",
+      "title": "Business Development & Strategic Partnerships Intern",
+      "location": "Paris",
+      "url": "https://jobs.ashbyhq.com/voodoo/09bf5635-28f3-4644-a942-93f23e1019ab",
+      "ats": "ashby",
+      "first_seen_at": "2026-12-04T12:13:50.163+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-12-04T12:13:50.163+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "Non-US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:austinsensing:07d8cf6d-e626-4eb9-87a2-2d55e64a96ab",
+      "company": "Austin Sensing Company",
+      "title": "Finance & Business Operations, MBA Intern",
+      "location": "Austin, TX",
+      "url": "https://jobs.ashbyhq.com/austinsensing/07d8cf6d-e626-4eb9-87a2-2d55e64a96ab",
+      "ats": "ashby",
+      "first_seen_at": "2026-12-07T20:04:12.821+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-12-07T20:04:12.821+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {
+        "degree": {
+          "v": [
+            "masters"
+          ],
+          "src": "rules",
+          "ev": "Finance & Business Operations, MBA Intern"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:lio:07d3421c-10d9-4625-abb5-8cd8d11639b3",
+      "company": "Lio",
+      "title": "Founders Associate Internship - COO Office, Product & Change Communication (all genders)",
+      "location": "Munich Office",
+      "url": "https://jobs.ashbyhq.com/lio/07d3421c-10d9-4625-abb5-8cd8d11639b3",
+      "ats": "ashby",
+      "first_seen_at": "2026-12-08T08:51:31.808+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-12-08T08:51:31.808+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "Non-US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:harmattan-ai:052f3d03-22ba-46af-915b-0f80bfc6fc71",
+      "company": "Harmattan AI",
+      "title": "Manufacturing Operations Intern",
+      "location": "Paris",
+      "url": "https://jobs.ashbyhq.com/harmattan-ai/052f3d03-22ba-46af-915b-0f80bfc6fc71",
+      "ats": "ashby",
+      "first_seen_at": "2026-12-08T10:46:02.591+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-12-08T10:46:02.591+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "Non-US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:cerebras:088ea695-e264-447a-a5ce-b1534b0bac6b",
+      "company": "Cerebras",
+      "title": "System Engineer Intern",
+      "location": "Sunnyvale, CA",
+      "url": "https://jobs.ashbyhq.com/cerebras/088ea695-e264-447a-a5ce-b1534b0bac6b",
+      "ats": "ashby",
+      "first_seen_at": "2026-12-09T17:02:46.210+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-12-09T17:02:46.210+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:clera:027793ae-6421-4eed-b57f-f2a7ff181696",
+      "company": "Clera",
+      "title": "Operations Intern",
+      "location": "remote",
+      "url": "https://jobs.ashbyhq.com/Clera/027793ae-6421-4eed-b57f-f2a7ff181696",
+      "ats": "ashby",
+      "first_seen_at": "2026-12-13T17:08:47.327+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-12-13T17:08:47.327+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "Unknown",
+      "tags": {
+        "sponsorship": {
+          "v": "not_offered",
+          "src": "rules",
+          "ev": "no sponsorship"
+        },
+        "work_mode": {
+          "v": "remote",
+          "src": "rules",
+          "ev": "remote"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:enpal:0c1a8c7d-77a8-46e4-9a31-b8f041145beb",
+      "company": "Enpal",
+      "title": "Low Code Engineering Intern (f/m/x)",
+      "location": "Berlin",
+      "url": "https://jobs.ashbyhq.com/enpal/0c1a8c7d-77a8-46e4-9a31-b8f041145beb",
+      "ats": "ashby",
+      "first_seen_at": "2026-12-15T11:10:00+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-12-15T10:59:01.007+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "Non-US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:enpal:0083d70f-3fa1-4bf9-9f34-01625202c9ef",
+      "company": "Enpal",
+      "title": "Sales Team Lead Assistant Intern I Lavoro full-time in sede a Milano (f/m/x)",
+      "location": "Milan",
+      "url": "https://jobs.ashbyhq.com/enpal/0083d70f-3fa1-4bf9-9f34-01625202c9ef",
+      "ats": "ashby",
+      "first_seen_at": "2026-12-15T11:45:00+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-12-15T11:37:50.104+00:00",
+      "term_guess": null,
+      "role_family": "Other",
+      "us_flag": "Non-US",
+      "tags": {},
+      "tag_status": "pending"
+    },
+    {
+      "id": "ashby:rivianvw.tech:046d2458-3f89-4745-ab71-1f9936788fd4",
+      "company": "Rivian and Volkswagen Group Technologies",
+      "title": "Software Engineering Intern - Applications, Infotainment & Mobile (May/June - December 2027)",
+      "location": "Irvine, California, Palo Alto, California",
+      "url": "https://jobs.ashbyhq.com/rivianvw.tech/046d2458-3f89-4745-ab71-1f9936788fd4",
+      "ats": "ashby",
+      "first_seen_at": "2026-12-16T03:20:00+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-12-02T22:40:10.685+00:00",
+      "term_guess": null,
+      "role_family": "CS",
+      "us_flag": "US",
+      "tags": {
+        "degree": {
+          "v": [
+            "bachelors",
+            "masters"
+          ],
+          "src": "rules",
+          "ev": "enrolled in a Bachelor's or Master's"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:vital-lyfe:04fa8f15-e129-4cf0-8c2a-af9c773d51d2",
+      "company": "Vital Lyfe",
+      "title": "Membrane Science Internship - Summer 2027",
+      "location": "Los Angeles - Greater Area",
+      "url": "https://jobs.ashbyhq.com/vital-lyfe/04fa8f15-e129-4cf0-8c2a-af9c773d51d2",
+      "ats": "ashby",
+      "first_seen_at": "2026-12-16T06:10:00+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-12-11T22:35:21.641+00:00",
+      "term_guess": "summer_2027",
+      "role_family": "Other",
+      "us_flag": "US",
+      "tags": {
+        "term": {
+          "v": "summer_2027",
+          "src": "rules",
+          "ev": "summer 2027"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:sygaldry-technologies:005a422d-62ec-401a-af19-3c84db2909b7",
+      "company": "Sygaldry Technologies",
+      "title": "Quantum Hardware Summer 2027 Internship Program",
+      "location": "Ann Arbor",
+      "url": "https://jobs.ashbyhq.com/sygaldry-technologies/005a422d-62ec-401a-af19-3c84db2909b7",
+      "ats": "ashby",
+      "first_seen_at": "2026-12-16T07:55:00+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-12-02T16:54:52.509+00:00",
+      "term_guess": "summer_2027",
+      "role_family": "Other",
+      "us_flag": "Unknown",
+      "tags": {
+        "degree": {
+          "v": [
+            "bachelors"
+          ],
+          "src": "rules",
+          "ev": "pursuing or recently completed a Bachelor's"
+        },
+        "term": {
+          "v": "summer_2027",
+          "src": "rules",
+          "ev": "summer 2027"
+        }
+      },
+      "tag_status": "rules"
+    },
+    {
+      "id": "ashby:chartahealth:0c76d54d-0ca8-4ab6-b360-c2dbae7b17cf",
+      "company": "Charta Health",
+      "title": "Software Engineer (FDE / Platform) - Intern",
+      "location": "San Francisco, New York City",
+      "url": "https://jobs.ashbyhq.com/chartahealth/0c76d54d-0ca8-4ab6-b360-c2dbae7b17cf",
+      "ats": "ashby",
+      "first_seen_at": "2026-12-16T08:28:00+00:00",
+      "first_seen_exact": false,
+      "ats_published_at": "2026-12-11T21:51:57.932+00:00",
+      "term_guess": null,
+      "role_family": "CS",
+      "us_flag": "US",
+      "tags": {},
+      "tag_status": "pending"
+    }
+  ]
+}

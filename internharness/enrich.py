@@ -1,0 +1,605 @@
+"""Description fetching, caching, rule tagging, and incomplete-board closure checks."""
+
+from __future__ import annotations
+
+import asyncio
+import gzip
+import hashlib
+import json
+import os
+import re
+from collections import defaultdict
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from urllib.parse import urlsplit
+
+import httpx
+
+from .poll import (
+    CookieFreeTransport,
+    Network,
+    PollError,
+    as_list,
+    as_object,
+    canonical_url,
+    host_cluster_key,
+    identifier,
+    timestamp,
+)
+from .registry import Board, load_registry
+from .state import close_posting, close_stale_postings, listing_hash
+from .tags import MAX_DESCRIPTION_CHARS, html_to_text, model_tagger, tag_posting
+
+DETAIL_BUDGET_PER_HOST = 150
+DETAIL_CLOSURE_RECHECK_HOURS = 6
+CACHE_RETENTION_DAYS = 90
+BATCH_ATS = frozenset({"greenhouse", "lever", "ashby"})
+
+_SR_UUID_PREFIX_RE = re.compile(
+    r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:-|$)",
+    re.I,
+)
+_SR_DIGITS_PREFIX_RE = re.compile(r"^(\d+)(?:-|$)")
+
+_WORKDAY_GONE_RE = re.compile(
+    r"\b(?:no\s+longer\s+(?:available|accepting\s+applications|open)|"
+    r"doesn['’]?t\s+exist|does\s+not\s+exist|"
+    r"page\s+you\s+(?:are\s+looking\s+for|requested)\s+(?:doesn['’]?t|does\s+not)\s+exist|"
+    r"posting\s+(?:has\s+expired|is\s+closed)|"
+    r"position\s+has\s+been\s+filled)\b",
+    re.I,
+)
+
+
+def _now_utc() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _parse_ts(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def load_cache(path: str | Path) -> dict[str, dict]:
+    """Load description cache from .jsonl.gz (or plain .jsonl)."""
+    path = Path(path)
+    if not path.exists():
+        return {}
+    opener = gzip.open if path.suffix == ".gz" else open
+    cache: dict[str, dict] = {}
+    with opener(path, "rt", encoding="utf-8") as stream:
+        for line_no, line in enumerate(stream, 1):
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            if not isinstance(row, dict) or not {"id", "sha256", "fetched_at", "text"}.issubset(row):
+                raise ValueError(f"{path}:{line_no}: invalid description cache record")
+            cache[row["id"]] = {
+                "id": row["id"],
+                "sha256": row["sha256"],
+                "fetched_at": row["fetched_at"],
+                "text": row["text"],
+            }
+    return cache
+
+
+def save_cache(path: str | Path, cache: dict[str, dict]) -> None:
+    """Atomically write deterministic description cache (.jsonl.gz or .jsonl)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(
+        mode="wb", dir=path.parent, prefix=f".{path.name}.", delete=False
+    ) as raw:
+        temporary = Path(raw.name)
+        try:
+            if path.suffix == ".gz":
+                with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+                    for pid in sorted(cache):
+                        line = json.dumps(cache[pid], ensure_ascii=False, separators=(",", ":")) + "\n"
+                        gz.write(line.encode("utf-8"))
+            else:
+                for pid in sorted(cache):
+                    line = json.dumps(cache[pid], ensure_ascii=False, separators=(",", ":")) + "\n"
+                    raw.write(line.encode("utf-8"))
+            raw.flush()
+            raw.close()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _board_from_key(board_key: str, ats: str, sample_url: str, boards_by_key: dict[str, Board]) -> Board:
+    if board_key in boards_by_key:
+        return boards_by_key[board_key]
+    suffix = board_key.split(":", 1)[1]
+    if ats == "workday":
+        parts = suffix.split("/")
+        token = parts[0]
+        wd = parts[1] if len(parts) > 1 else "wd5"
+        site = parts[2] if len(parts) > 2 else ""
+        # Recover case-preserved site from posting URL if available.
+        url_parts = urlsplit(sample_url)
+        segs = [s for s in url_parts.path.split("/") if s]
+        if segs and segs[0].lower() == site.lower():
+            site = segs[0]
+        return Board(company=token, ats=ats, token=token, wd=wd, site=site)
+    if ats == "lever":
+        parts = suffix.split("/")
+        return Board(company=parts[0], ats=ats, token=parts[0], wd=parts[1] if len(parts) > 1 else "")
+    if ats == "smartrecruiters":
+        token = suffix
+        parsed = urlsplit(sample_url)
+        if (parsed.hostname or "").lower() == "jobs.smartrecruiters.com":
+            segs = [s for s in parsed.path.split("/") if s]
+            if len(segs) >= 3 and segs[0].lower() == "ni":
+                segs = segs[1:]
+            if segs and segs[0].lower() == token.lower():
+                token = segs[0]
+        return Board(company=token, ats=ats, token=token)
+    return Board(company=suffix, ats=ats, token=suffix)
+
+
+def batch_description_request(board: Board) -> tuple[str, str, dict | None]:
+    """Return cheapest board-level description request for Greenhouse, Lever, or Ashby."""
+    if board.ats == "greenhouse":
+        return "GET", f"https://boards-api.greenhouse.io/v1/boards/{board.token}/jobs?content=true", None
+    if board.ats == "lever":
+        lever_host = "api.eu.lever.co" if board.wd == "eu" else "api.lever.co"
+        return "GET", f"https://{lever_host}/v0/postings/{board.token}?mode=json", None
+    if board.ats == "ashby":
+        return "GET", f"https://api.ashbyhq.com/posting-api/job-board/{board.token}", None
+    raise ValueError(f"{board.ats} does not use batch description fetching")
+
+
+def detail_request_for_posting(board: Board, posting: dict) -> tuple[str, str, dict | None]:
+    """Return per-posting detail request URL for SmartRecruiters, Workable, or Workday."""
+    pid = posting["id"]
+    posting_key = pid.rsplit(":", 1)[-1]
+    url = posting["url"]
+    if board.ats == "smartrecruiters":
+        sr_id = posting_key
+        parsed = urlsplit(url)
+        if (parsed.hostname or "").lower() == "jobs.smartrecruiters.com":
+            segs = [s for s in parsed.path.split("/") if s]
+            if len(segs) >= 2:
+                raw_seg = segs[-1]
+                m_uuid = _SR_UUID_PREFIX_RE.match(raw_seg)
+                if m_uuid:
+                    sr_id = m_uuid.group(1)
+                else:
+                    m_digits = _SR_DIGITS_PREFIX_RE.match(raw_seg)
+                    if m_digits:
+                        sr_id = m_digits.group(1)
+        return "GET", f"https://api.smartrecruiters.com/v1/companies/{board.token}/postings/{sr_id}", None
+    if board.ats == "workable":
+        return "GET", f"https://apply.workable.com/api/v2/accounts/{board.token}/jobs/{posting_key}", None
+    if board.ats == "workday":
+        path = urlsplit(url).path
+        idx = path.find("/job/")
+        if idx != -1:
+            external_path = path[idx:]
+        else:
+            external_path = f"/job/{posting_key}"
+        return "GET", f"{board.cxs}{external_path}", None
+    raise ValueError(f"unsupported detail ATS: {board.ats}")
+
+
+def parse_batch_descriptions(board: Board, payload) -> dict[str, str]:
+    """Extract {posting_id: plain_text} from a board-level GH/Lever/Ashby payload."""
+    descriptions: dict[str, str] = {}
+    if board.ats == "greenhouse":
+        rows = as_list(as_object(payload).get("jobs"))
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            key = identifier(row.get("id"))
+            if not key:
+                continue
+            descriptions[f"{board.key}:{key}"] = html_to_text(
+                row.get("content") or "", max_chars=MAX_DESCRIPTION_CHARS
+            )
+    elif board.ats == "lever":
+        rows = as_list(payload)
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            key = identifier(row.get("id"))
+            if not key:
+                continue
+            parts: list[str] = []
+            main_desc = row.get("descriptionPlain") or row.get("description")
+            if main_desc:
+                parts.append(html_to_text(main_desc, max_chars=MAX_DESCRIPTION_CHARS))
+            for lst in as_list(row.get("lists")):
+                if not isinstance(lst, dict):
+                    continue
+                heading = lst.get("text")
+                body = lst.get("content")
+                if heading:
+                    parts.append(html_to_text(heading, max_chars=MAX_DESCRIPTION_CHARS))
+                if body:
+                    parts.append(html_to_text(body, max_chars=MAX_DESCRIPTION_CHARS))
+            extra = row.get("additionalPlain") or row.get("additional")
+            if extra:
+                parts.append(html_to_text(extra, max_chars=MAX_DESCRIPTION_CHARS))
+            combined = "\n\n".join(p for p in parts if p)
+            descriptions[f"{board.key}:{key}"] = combined[:MAX_DESCRIPTION_CHARS]
+    elif board.ats == "ashby":
+        rows = as_list(as_object(payload).get("jobs"))
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            key = identifier(row.get("id"))
+            if not key and isinstance(row.get("jobUrl"), str):
+                c_url = canonical_url(row["jobUrl"])
+                if c_url:
+                    key = urlsplit(c_url).path.rsplit("/", 1)[-1]
+            if not key:
+                continue
+            plain = row.get("descriptionPlain")
+            if isinstance(plain, str) and plain.strip():
+                text = html_to_text(plain, max_chars=MAX_DESCRIPTION_CHARS)
+            else:
+                text = html_to_text(row.get("descriptionHtml") or "", max_chars=MAX_DESCRIPTION_CHARS)
+            descriptions[f"{board.key}:{key}"] = text
+    return descriptions
+
+
+def parse_detail_response(ats: str, status_code: int, payload) -> tuple[str, str]:
+    """Classify one detail HTTP response as ('ok', text), ('gone', ''), or ('error', reason)."""
+    if status_code in (404, 410):
+        return "gone", ""
+    if status_code != 200:
+        return "error", f"HTTP {status_code}"
+    if not isinstance(payload, dict):
+        return "error", "invalid detail JSON"
+
+    if ats == "smartrecruiters":
+        if payload.get("active") is False or str(payload.get("status", "")).upper() in {
+            "CLOSED", "CANCELLED", "ARCHIVED",
+        }:
+            return "gone", ""
+        if payload.get("error") is not None or payload.get("errorCode") is not None:
+            return "error", "SmartRecruiters error response"
+        if not any(k in payload for k in ("jobAd", "id", "uuid")):
+            return "error", "unrecognized SmartRecruiters detail response"
+        sections = as_object(as_object(payload.get("jobAd")).get("sections"))
+        ordered = ["companyDescription", "jobDescription", "qualifications", "additionalInformation"]
+        seen = set()
+        parts: list[str] = []
+        for name in ordered + [k for k in sections if k not in ordered]:
+            if name in seen:
+                continue
+            seen.add(name)
+            sec = as_object(sections.get(name))
+            sec_title = sec.get("title")
+            sec_text = sec.get("text")
+            if sec_text:
+                chunk = html_to_text(sec_text, max_chars=MAX_DESCRIPTION_CHARS)
+                if sec_title and isinstance(sec_title, str) and sec_title.strip():
+                    parts.append(f"{sec_title.strip()}\n{chunk}")
+                elif chunk:
+                    parts.append(chunk)
+        return "ok", "\n\n".join(parts)[:MAX_DESCRIPTION_CHARS]
+
+    if ats == "workable":
+        if str(payload.get("state", "")).lower() in {"closed", "archived"}:
+            return "gone", ""
+        if payload.get("error") is not None or payload.get("errorCode") is not None:
+            return "error", "Workable error response"
+        if not any(k in payload for k in ("description", "requirements", "benefits", "shortcode", "title")):
+            return "error", "unrecognized Workable detail response"
+        parts = []
+        for field in ("description", "requirements", "benefits"):
+            val = payload.get(field)
+            if val:
+                chunk = html_to_text(val, max_chars=MAX_DESCRIPTION_CHARS)
+                if chunk:
+                    parts.append(chunk)
+        return "ok", "\n\n".join(parts)[:MAX_DESCRIPTION_CHARS]
+
+    if ats == "workday":
+        msg = " ".join(str(payload.get(k) or "") for k in ("message", "error", "errorMessage"))
+        if msg and _WORKDAY_GONE_RE.search(msg):
+            return "gone", ""
+        if payload.get("errorCode") is not None:
+            return "error", f"Workday errorCode {payload.get('errorCode')}"
+        info = payload.get("jobPostingInfo")
+        if not isinstance(info, dict):
+            return "error", "missing Workday jobPostingInfo"
+        raw_desc = info.get("jobDescription") or ""
+        if info.get("canApply") is False and not str(raw_desc).strip():
+            return "gone", ""
+        text = html_to_text(raw_desc, max_chars=MAX_DESCRIPTION_CHARS)
+        if not text and any(
+            isinstance(info.get(k), str) and _WORKDAY_GONE_RE.search(info[k])
+            for k in ("title", "postingMessage", "status")
+        ):
+            return "gone", ""
+        return "ok", text
+
+    return "error", f"unsupported detail ATS: {ats}"
+
+
+def extract_workday_start_date(payload) -> str | None:
+    """Extract normalized posting date (YYYY-MM-DD) from Workday jobPostingInfo.startDate."""
+    if not isinstance(payload, dict):
+        return None
+    info = payload.get("jobPostingInfo")
+    if not isinstance(info, dict):
+        return None
+    raw = info.get("startDate")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    val = raw.strip()
+    if len(val) >= 10:
+        cand = val[:10]
+        if timestamp(cand) == cand:
+            return cand
+    return timestamp(val)
+
+
+def _apply_tags_to_record(rec: dict, text: str, *, sha: str, lhash: str, timestamp: str) -> None:
+    if rec.get("tag_status") != "reviewed":
+        rec["tags"] = tag_posting(rec["posting"].get("title", ""), text)
+        rec["tag_status"] = "rules"
+    rec["enriched_at"] = timestamp
+    rec["enriched_listing_hash"] = lhash
+    rec["description_sha256"] = sha
+    rec["detail_checked_at"] = timestamp
+
+
+async def enrich_state(
+    state: dict,
+    cache: dict[str, dict],
+    *,
+    observed_at: str | None = None,
+    budget_per_host: int = DETAIL_BUDGET_PER_HOST,
+    max_requests: int | None = None,
+    registry_path: str | Path | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> tuple[dict, dict[str, dict], dict]:
+    """Fetch needed descriptions within host budgets, run rule tags, and check incomplete-board closures."""
+    now_ts = observed_at or _now_utc()
+    out_state = deepcopy(state)
+    out_cache = deepcopy(cache)
+
+    boards_by_key: dict[str, Board] = {}
+    try:
+        for board in load_registry(registry_path):
+            boards_by_key[board.key] = board
+    except OSError:
+        pass
+
+    closed_stale = close_stale_postings(out_state, observed_at=now_ts)
+
+    boards_state = out_state.get("boards", {})
+    postings_state = out_state.get("postings", {})
+    now_dt = _parse_ts(now_ts)
+    recheck_interval = timedelta(hours=DETAIL_CLOSURE_RECHECK_HOURS)
+
+    tagged_from_cache = 0
+    batch_work: dict[str, list[tuple[str, str, bool]]] = defaultdict(list)
+    detail_work: list[tuple[str, str, bool, bool]] = []
+
+    for pid, rec in postings_state.items():
+        if rec.get("closed_at"):
+            continue
+        posting = rec["posting"]
+        lhash = rec.get("listing_hash") or listing_hash(posting)
+        rec["listing_hash"] = lhash
+
+        board_key = rec["board"]
+        board_info = boards_state.get(board_key, {})
+        last_success = board_info.get("last_success_at")
+        detail_checked = rec.get("detail_checked_at")
+        is_unseen_incomplete = (
+            board_info.get("complete") is False
+            and bool(last_success)
+            and _parse_ts(rec["last_seen_at"]) < _parse_ts(last_success)
+            and (
+                not detail_checked
+                or (
+                    _parse_ts(detail_checked) < _parse_ts(last_success)
+                    and now_dt - _parse_ts(detail_checked) >= recheck_interval
+                )
+            )
+        )
+
+        listing_changed = rec.get("enriched_listing_hash") != lhash
+        cached = out_cache.get(pid)
+        needs_desc = cached is None or listing_changed
+
+        # Tag directly from existing cache if unchanged and still pending.
+        if not needs_desc and rec.get("tag_status", "pending") == "pending":
+            _apply_tags_to_record(
+                rec, cached["text"], sha=cached["sha256"], lhash=lhash, timestamp=now_ts
+            )
+            tagged_from_cache += 1
+
+        if not needs_desc and not is_unseen_incomplete:
+            continue
+
+        ats = posting["ats"]
+        if ats in BATCH_ATS and needs_desc:
+            batch_work[board_key].append((rec["first_seen_at"], pid, is_unseen_incomplete))
+        elif ats not in BATCH_ATS:
+            prio_ts = rec["first_seen_at"] if needs_desc else (rec.get("detail_checked_at") or rec["last_seen_at"])
+            detail_work.append((prio_ts, pid, needs_desc, is_unseen_incomplete))
+
+    # Build ordered request plan respecting DETAIL_BUDGET_PER_HOST and optional max_requests.
+    host_used: dict[str, int] = defaultdict(int)
+    total_planned = 0
+    selected_batches: list[tuple[Board, str, list[str]]] = []
+    selected_details: list[tuple[str, Board, dict, bool, bool]] = []
+    backlog_remaining = 0
+
+    # Schedule batch board requests oldest-first.
+    batch_order = sorted(
+        batch_work.items(),
+        key=lambda item: (min(entry[0] for entry in item[1]), item[0]),
+    )
+    for board_key, items in batch_order:
+        sample_posting = postings_state[items[0][1]]["posting"]
+        board = _board_from_key(board_key, sample_posting["ats"], sample_posting["url"], boards_by_key)
+        _, url, _ = batch_description_request(board)
+        host = host_cluster_key(urlsplit(url).hostname)
+        if host_used[host] >= budget_per_host or (max_requests is not None and total_planned >= max_requests):
+            backlog_remaining += len(items)
+            continue
+        host_used[host] += 1
+        total_planned += 1
+        selected_batches.append((board, board_key, [pid for _, pid, _ in items]))
+
+    # Schedule per-posting detail requests oldest-first.
+    detail_work.sort(key=lambda item: (item[0], item[1]))
+    for _, pid, needs_desc, needs_closure in detail_work:
+        rec = postings_state[pid]
+        posting = rec["posting"]
+        board = _board_from_key(rec["board"], posting["ats"], posting["url"], boards_by_key)
+        _, url, _ = detail_request_for_posting(board, posting)
+        host = host_cluster_key(urlsplit(url).hostname)
+        if host_used[host] >= budget_per_host or (max_requests is not None and total_planned >= max_requests):
+            backlog_remaining += 1
+            continue
+        host_used[host] += 1
+        total_planned += 1
+        selected_details.append((pid, board, posting, needs_desc, needs_closure))
+
+    stats = {
+        "requests": 0,
+        "requests_by_host": defaultdict(int),
+        "fetched": 0,
+        "tagged_from_cache": tagged_from_cache,
+        "tagged": 0,
+        "closed_by_detail": 0,
+        "closed_stale": len(closed_stale),
+        "errors": 0,
+        "backlog_remaining": backlog_remaining,
+    }
+
+    if selected_batches or selected_details:
+        if transport is None:
+            transport = CookieFreeTransport(
+                trust_env=False,
+                limits=httpx.Limits(max_connections=64, max_keepalive_connections=32),
+            )
+        async with httpx.AsyncClient(
+            transport=transport,
+            headers={"User-Agent": "InternHarness/0.1", "Accept": "application/json, text/plain;q=0.9"},
+            timeout=httpx.Timeout(18, connect=8),
+            trust_env=False,
+        ) as client:
+            network = Network(client)
+
+            async def run_batch(board: Board, board_key: str, pids: list[str]):
+                method, url, body = batch_description_request(board)
+                host = urlsplit(url).hostname or ""
+                statuses: list[int] = []
+                try:
+                    payload = await network.request(method, url, body, statuses=statuses)
+                except PollError as error:
+                    return ("batch", board_key, pids, host, len(statuses), None, str(error))
+                return ("batch", board_key, pids, host, len(statuses), parse_batch_descriptions(board, payload), None)
+
+            async def run_detail(pid: str, board: Board, posting: dict, needs_desc: bool, needs_closure: bool):
+                method, url, body = detail_request_for_posting(board, posting)
+                host = urlsplit(url).hostname or ""
+                statuses: list[int] = []
+                try:
+                    response = await network.request_response(method, url, body, statuses=statuses)
+                except PollError as error:
+                    return ("detail", pid, host, len(statuses), "error", str(error), None, needs_closure)
+                status = response.status_code
+                if status in (404, 410):
+                    return ("detail", pid, host, len(statuses), "gone", "", None, needs_closure)
+                if status != 200:
+                    return ("detail", pid, host, len(statuses), "error", f"HTTP {status}", None, needs_closure)
+                try:
+                    payload = response.json()
+                except ValueError:
+                    return ("detail", pid, host, len(statuses), "error", "invalid JSON", None, needs_closure)
+                outcome, text_or_err = parse_detail_response(board.ats, status, payload)
+                start_date = (
+                    extract_workday_start_date(payload)
+                    if board.ats == "workday" and outcome == "ok"
+                    else None
+                )
+                return ("detail", pid, host, len(statuses), outcome, text_or_err, start_date, needs_closure)
+
+            tasks = [
+                *(run_batch(board, board_key, pids) for board, board_key, pids in selected_batches),
+                *(run_detail(pid, board, posting, nd, nc) for pid, board, posting, nd, nc in selected_details),
+            ]
+            outcomes = await asyncio.gather(*tasks)
+
+        for result in outcomes:
+            if result[0] == "batch":
+                _, board_key, pids, host, req_count, descriptions, err = result
+                stats["requests"] += req_count
+                stats["requests_by_host"][host] += req_count
+                if err is not None:
+                    stats["errors"] += 1
+                    continue
+                for pid in pids:
+                    if pid not in descriptions:
+                        continue
+                    text = descriptions[pid]
+                    sha = sha256_text(text)
+                    existing = out_cache.get(pid)
+                    if existing is None or existing.get("sha256") != sha:
+                        out_cache[pid] = {"id": pid, "sha256": sha, "fetched_at": now_ts, "text": text}
+                    rec = postings_state[pid]
+                    lhash = rec.get("listing_hash") or listing_hash(rec["posting"])
+                    _apply_tags_to_record(rec, text, sha=sha, lhash=lhash, timestamp=now_ts)
+                    stats["fetched"] += 1
+                    stats["tagged"] += 1
+            else:
+                _, pid, host, req_count, outcome, payload_text, start_date, needs_closure = result
+                stats["requests"] += req_count
+                stats["requests_by_host"][host] += req_count
+                rec = postings_state[pid]
+                if outcome == "gone":
+                    if needs_closure:
+                        if close_posting(out_state, pid, closed_at=now_ts):
+                            stats["closed_by_detail"] += 1
+                    else:
+                        stats["errors"] += 1
+                elif outcome == "ok":
+                    text = payload_text
+                    if start_date:
+                        rec["posting"]["ats_published_at"] = start_date
+                        rec["detail_published_at"] = start_date
+                        rec["listing_hash"] = listing_hash(rec["posting"])
+                    sha = sha256_text(text)
+                    existing = out_cache.get(pid)
+                    if existing is None or existing.get("sha256") != sha:
+                        out_cache[pid] = {"id": pid, "sha256": sha, "fetched_at": now_ts, "text": text}
+                    lhash = rec.get("listing_hash") or listing_hash(rec["posting"])
+                    _apply_tags_to_record(rec, text, sha=sha, lhash=lhash, timestamp=now_ts)
+                    stats["fetched"] += 1
+                    stats["tagged"] += 1
+                else:
+                    stats["errors"] += 1
+
+    # Prune cached descriptions for removed postings or postings closed longer than CACHE_RETENTION_DAYS.
+    retention_cutoff = timedelta(days=CACHE_RETENTION_DAYS)
+    for pid in list(out_cache):
+        rec = postings_state.get(pid)
+        if rec is None:
+            del out_cache[pid]
+        elif rec.get("closed_at") and now_dt - _parse_ts(rec["closed_at"]) > retention_cutoff:
+            del out_cache[pid]
+
+    # Optional external tagger hook (no-op unless KNOCKOUT_URL is set).
+    active_rows = [rec for rec in postings_state.values() if not rec.get("closed_at")]
+    model_tagger(active_rows)
+
+    stats["requests_by_host"] = dict(sorted(stats["requests_by_host"].items()))
+    return out_state, out_cache, stats

@@ -1,0 +1,1033 @@
+"""Conservative eligibility rule tagger with verbatim evidence quotes."""
+
+from __future__ import annotations
+
+import html
+import os
+import re
+from html.parser import HTMLParser
+
+MAX_DESCRIPTION_CHARS = 20_000
+MAX_EV_CHARS = 140
+
+TAG_KEYS = ("citizenship", "sponsorship", "class_years", "degree", "term", "work_mode")
+TAG_SOURCES = frozenset({"rules", "model", "reviewed"})
+TAG_STATUSES = frozenset({"pending", "rules", "model", "reviewed"})
+CITIZENSHIP_VALUES = frozenset({"required", "not_required", "unknown"})
+SPONSORSHIP_VALUES = frozenset({"offered", "not_offered", "unknown"})
+DEGREE_ORDER = ("bachelors", "masters", "phd")
+DEGREE_VALUES = frozenset(DEGREE_ORDER)
+WORK_MODE_VALUES = frozenset({"remote", "hybrid", "onsite", "unknown"})
+TERM_RE = re.compile(r"^(?:summer|fall|spring|winter)_20\d{2}$")
+
+_BLOCK_TAGS = frozenset({
+    "br", "p", "li", "div", "h1", "h2", "h3", "h4", "h5", "h6",
+    "tr", "section", "article", "ul", "ol", "dt", "dd", "blockquote",
+})
+_CELL_TAGS = frozenset({"td", "th"})
+
+
+class _DescriptionHTMLParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.hidden = 0
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        tag = tag.lower()
+        if tag in {"script", "style"}:
+            self.hidden += 1
+        elif tag in _BLOCK_TAGS:
+            self.parts.append("\n")
+        elif tag in _CELL_TAGS:
+            self.parts.append(" ")
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag in {"script", "style"}:
+            self.hidden = max(0, self.hidden - 1)
+        elif tag in _BLOCK_TAGS:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self.hidden:
+            self.parts.append(data)
+
+
+def html_to_text(value: str | None, *, max_chars: int = MAX_DESCRIPTION_CHARS) -> str:
+    """Convert HTML or plain text into normalized plain text capped at max_chars."""
+    if not value:
+        return ""
+    text = str(value)
+    # Greenhouse often HTML-escapes HTML tags (&lt;p&gt;...&lt;/p&gt;).
+    unescaped = html.unescape(text)
+    if re.search(r"</?[a-z][a-z0-9]*(?:\s[^>]*)?>", unescaped, re.I):
+        parser = _DescriptionHTMLParser()
+        parser.feed(unescaped)
+        parser.close()
+        text = "".join(parser.parts)
+    else:
+        text = unescaped
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ")
+    text = re.sub(r"[^\S\n]+", " ", text)
+    text = re.sub(r" *\n *", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    text = text.strip()
+    if len(text) > max_chars:
+        text = text[:max_chars]
+    return text
+
+
+def _extract_verbatim_quote(source: str, start: int, end: int, max_len: int = MAX_EV_CHARS) -> str:
+    """Return a <= max_len verbatim substring of source containing source[start:end]."""
+    # Trim leading/trailing whitespace from the match span itself.
+    while start < end and source[start].isspace():
+        start += 1
+    while end > start and source[end - 1].isspace():
+        end -= 1
+    if start >= end:
+        return ""
+
+    # If the match itself exceeds max_len, trim cleanly at a word boundary.
+    if end - start > max_len:
+        cut = start + max_len
+        space = source.rfind(" ", start + max_len // 2, cut)
+        hi = space if space > start else cut
+        return source[start:hi].strip()
+
+    # Bound expansion to the enclosing line (avoid crossing paragraph breaks).
+    line_start = source.rfind("\n", 0, start) + 1
+    line_end = source.find("\n", end)
+    if line_end == -1:
+        line_end = len(source)
+
+    # Prefer the enclosing sentence within the line if it fits in max_len.
+    sent_lo = line_start
+    for m in re.finditer(r"[.!?]\s+", source[line_start:start]):
+        sent_lo = line_start + m.end()
+    sent_hi = line_end
+    after_sent = re.search(r"[.!?](?:\s|$)", source[end:line_end])
+    if after_sent:
+        sent_hi = end + after_sent.start() + 1
+
+    # Strip leading/trailing whitespace inside [sent_lo, sent_hi].
+    while sent_lo < start and source[sent_lo].isspace():
+        sent_lo += 1
+    while sent_hi > end and source[sent_hi - 1].isspace():
+        sent_hi -= 1
+
+    if sent_hi - sent_lo <= max_len:
+        quote = source[sent_lo:sent_hi]
+        if quote:
+            return quote
+
+    # Otherwise expand symmetrically around [start, end] within [sent_lo, sent_hi].
+    budget = max_len - (end - start)
+    left_target = max(sent_lo, start - budget // 2)
+    right_target = min(sent_hi, left_target + max_len)
+    left_target = max(sent_lo, right_target - max_len)
+
+    # Snap left_target forward to a word boundary if we cut mid-word.
+    if left_target > sent_lo and not source[left_target - 1].isspace():
+        nxt = source.find(" ", left_target, start)
+        if nxt != -1:
+            left_target = nxt + 1
+    # Snap right_target backward to a word boundary if we cut mid-word.
+    if right_target < sent_hi and not source[right_target].isspace():
+        prv = source.rfind(" ", end, right_target)
+        if prv != -1:
+            right_target = prv
+
+    # Strip whitespace edges without losing the match.
+    while left_target < start and source[left_target].isspace():
+        left_target += 1
+    while right_target > end and source[right_target - 1].isspace():
+        right_target -= 1
+
+    quote = source[left_target:right_target]
+    if len(quote) > max_len:
+        quote = source[start:min(end, start + max_len)].strip()
+    return quote
+
+
+_ABBREV_END_RE = re.compile(
+    r"(?:\b[A-Za-z]\.|(?:Ph|Dr|Mr|Mrs|Ms|Jr|Sr|Inc|Corp|Dept|Gov|St)\.)\s*$",
+    re.I,
+)
+
+
+def _split_line_segments(line: str):
+    """Yield (offset_in_line, segment) without splitting after initialisms like U.S. or Ph.D."""
+    cursor = 0
+    for split_match in re.finditer(r"(?<=[.!?])\s+(?=[A-Z\"'(\[])", line):
+        if _ABBREV_END_RE.search(line[:split_match.start()]):
+            continue
+        seg = line[cursor:split_match.start()]
+        if seg.strip():
+            yield cursor, seg
+        cursor = split_match.end()
+    tail = line[cursor:]
+    if tail.strip():
+        yield cursor, tail
+
+
+def _iter_segments(text: str):
+    """Yield (offset, segment_text) sentence-like slices preserving exact offsets into text."""
+    for line_match in re.finditer(r"[^\n]+", text):
+        line_start = line_match.start()
+        line = line_match.group(0)
+        for rel_off, seg in _split_line_segments(line):
+            yield line_start + rel_off, seg
+
+
+# ---------------------------------------------------------------------------
+# Boilerplate filters
+# ---------------------------------------------------------------------------
+
+_EEO_RE = re.compile(
+    r"\b(?:equal\s+(?:employment\s+)?opportunity|without\s+regard\s+to\b|"
+    r"does\s+not\s+discriminate|non-?discrimination|affirmative\s+action|"
+    r"protected\s+(?:veteran|characteristic|class|status)|"
+    r"regardless\s+of\s+(?:race|color|religion|sex|gender|national\s+origin|citizenship|age))\b",
+    re.I,
+)
+
+_EXPORT_BOILERPLATE_RE = re.compile(
+    r"\b(?:ITAR|EAR|International\s+Traffic\s+in\s+Arms|Export\s+Administration\s+Regulations|"
+    r"export[- ]control(?:led)?|U\.?S\.?\s+Person(?:s)?)\b",
+    re.I,
+)
+
+_HEDGED_SCOPE_RE = re.compile(
+    r"\b(?:certain\s+positions|some\s+positions|certain\s+roles|some\s+roles|"
+    r"(?:for|in)\s+(?:some|certain)\s+(?:roles|positions)|"
+    r"may\s+(?:require|need\s+to\s+be)|could\s+require|"
+    r"may\s+not\s+(?:be\s+able\s+to\s+|provide|offer|sponsor))\b",
+    re.I,
+)
+
+_PREFERRED_HEADING_RE = re.compile(
+    r"^\s*[#*>+_-]*\s*(?:preferred|desired|nice\s+to\s+have|bonus|ideal\s+candidate|"
+    r"what\s+sets\s+you\s+apart|ways\s+to\s+stand\s+out|we['’]?re\s+excited\s+if\s+you\s+have|"
+    r"additional\s+qualifications|plus(?:es)?)\b",
+    re.I,
+)
+
+_REQUIRED_HEADING_RE = re.compile(
+    r"^\s*[#*>+_-]*\s*(?:required|requirements|minimum|basic\s+qualifications|"
+    r"qualifications|what\s+you['’]?ll\s+bring|you\s+have|we['’]?re\s+looking\s+for|"
+    r"eligibility|who\s+you\s+are|must\s+have|education)\b",
+    re.I,
+)
+
+# ---------------------------------------------------------------------------
+# Citizenship rules
+# ---------------------------------------------------------------------------
+
+_CITIZEN_OR_PR_RE = re.compile(
+    r"\bcitizen(?:s|ship)?\s*(?:,|or|and|/|&)\s*(?:a\s+|an\s+)?"
+    r"(?:(?:U\.?S\.?|United\s+States)\s+)?"
+    r"(?:(?:lawful|legal|legally)\s+)?"
+    r"(?:permanent\s+residen(?:t|ts|ce|cy)|green\s+card|u\.?s\.?\s+national|national|"
+    r"refugee|asylee|u\.?s\.?\s+person|protected\s+individual|"
+    r"(?:authorized|eligible)\s+to\s+work|(?:valid\s+)?(?:work\s+)?(?:visa|authorization))\b",
+    re.I,
+)
+
+_STUDENT_VISA_CONTEXT_RE = re.compile(
+    r"\b(?:F-?1|CPT|OPT|international\s+student\s+office)\b",
+    re.I,
+)
+
+_NON_US_CLEARANCE_RE = re.compile(
+    r"\b(?:UK|United\s+Kingdom|British|Canadian|Canada|Australian|Australia|NATO|BPSS|NV[12]|Baseline\s+Vetting)\b",
+    re.I,
+)
+
+_NEGATION_BEFORE_RE = re.compile(
+    r"\b(?:not|no|never|don['’]t|doesn['’]t|do\s+not|does\s+not|without|neither|nor)\b",
+    re.I,
+)
+
+_CLAUSE_BREAK_RE = re.compile(r"[;]|,\s+(?:but|however|though|although|yet)\b", re.I)
+
+
+def _has_preceding_negation(seg: str, pos: int) -> bool:
+    window = seg[max(0, pos - 35):pos]
+    parts = _CLAUSE_BREAK_RE.split(window)
+    return bool(_NEGATION_BEFORE_RE.search(parts[-1]))
+
+
+_CITIZEN_NOT_REQUIRED_RE = re.compile(
+    r"\b(?:(?:U\.?S\.?|United\s+States)\s+)?citizenship\s+(?:is\s+)?not\s+required\b|"
+    r"\bno\s+(?:U\.?S\.?|United\s+States)?\s*citizenship\s+required\b|"
+    r"\b(?:does|do)\s+not\s+require\s+(?:(?:U\.?S\.?|United\s+States)\s+)?citizenship\b|"
+    r"\b(?:do|does)\s+not\s+need\s+to\s+be\s+(?:an?\s+)?(?:U\.?S\.?|United\s+States)\s+citizen(?:s)?\b|"
+    r"\bnot\s+(?:restricted|limited)\s+to\s+(?:U\.?S\.?|United\s+States)\s+citizens\b",
+    re.I,
+)
+
+_CITIZEN_REQUIRED_RES = [
+    re.compile(
+        r"\b(?:U\.?S\.?|United\s+States)\s+citizenship\s+(?:is\s+)?(?:required|mandatory|needed|"
+        r"a\s+(?:pre-?requisite|requirement|condition\s+of\s+employment))\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:must|required\s+to|need\s+to)\s+be\s+(?:an?\s+)?(?:U\.?S\.?|United\s+States)\s+citizen(?:s)?\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:open\s+only\s+to|limited\s+to|restricted\s+to|only\s+available\s+to|only)\s+"
+        r"(?:U\.?S\.?|United\s+States)\s+citizens\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:requires?|requiring)\s+(?:U\.?S\.?|United\s+States)\s+citizenship\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:U\.?S\.?|United\s+States)\s+citizen(?:s|ship)?\s+only\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:U\.?S\.?|United\s+States)\s+citizenship\s+required\b",
+        re.I,
+    ),
+]
+
+_CLEARANCE_PREFERRED_RE = re.compile(
+    r"\b(?:preferred|prefer(?:s|red)?|a\s+plus|is\s+a\s+plus|plus\b|desired|desirable|"
+    r"nice\s+to\s+have|bonus|helpful|advantageous|ideal\s+candidate|strongly\s+preferred)\b",
+    re.I,
+)
+
+_CLEARANCE_NEGATED_RE = re.compile(
+    r"\b(?:no\s+(?:active\s+)?(?:(?:U\.?S\.?|DoD|federal|government)\s+)?(?:(?:Top\s+)?Secret\s+|TS\s*/\s*SCI\s+)?(?:security\s+)?clearance\s+(?:is\s+)?(?:required|needed|necessary)|"
+    r"(?:security\s+|(?:Top\s+)?Secret\s+|TS\s*/\s*SCI\s+)?clearance\s+(?:is\s+)?not\s+(?:required|needed|necessary)|"
+    r"(?:not\s+required|(?:do|does)\s+not\s+need|don['’]t\s+need|doesn['’]t\s+need)\s+to\s+(?:hold|have|possess|obtain|maintain)\s+(?:a\s+|an\s+)?(?:(?:Top\s+)?Secret\s+|TS\s*/\s*SCI\s+)?(?:security\s+)?clearance|"
+    r"without\s+(?:a\s+|an\s+)?(?:security\s+)?clearance)\b",
+    re.I,
+)
+
+_NON_SECURITY_CLEARANCE_RE = re.compile(
+    r"\b(?:medical|health|tb|tuberculosis|customs|ground|height|overhead|safety|"
+    r"building|physical|background(?:\s+check)?|child\s+abuse|criminal|fingerprint|export)\s+clearance\b|"
+    r"\bclearance\s+from\s+(?:their|your|the|an?)\s+(?:[\w-]+\s+){0,3}(?:office|school|university|college|advisor|doctor|physician)\b",
+    re.I,
+)
+
+_CLEARANCE_REQUIRED_RES = [
+    re.compile(
+        r"\bactive\s+(?:(?:U\.?S\.?|United\s+States|DoD|federal|government|national)\s+)?"
+        r"(?:(?:Top\s+)?Secret|TS\s*/\s*SCI|security)\s+clearance\b|\bactive\s+TS\s*/\s*SCI\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:(?:U\.?S\.?|United\s+States|DoD|federal|government|national)\s+)?"
+        r"(?:(?:Top\s+)?Secret|TS\s*/\s*SCI|security)\s+clearance\s*,?\s*or\s+"
+        r"(?:the\s+)?(?:ability|eligib(?:le|ility)|willing(?:ness)?)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:ability|able|eligib(?:le|ility)|willing(?:ness)?|qualify|"
+        r"must\s+be\s+able\s+to)\s+"
+        r"(?:[\w,'-]+\s+){0,5}(?:obtain|hold|have|possess|maintain|receive|acquire)\s+"
+        r"(?:and\s+maintain\s+)?(?:a\s+|an\s+|the\s+)?"
+        r"(?:(?:U\.?S\.?|United\s+States|DoD|federal|government|national)\s+)?"
+        r"(?:(?:Top\s+)?Secret\s+|TS\s*/\s*SCI\s+)?(?:security\s+)?clearance\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:obtain|obtaining|must\s+(?:hold|have|possess|obtain|maintain)|"
+        r"required\s+to\s+(?:hold|have|obtain|maintain))\s+"
+        r"(?:and\s+maintain(?:ing)?\s+)?(?:a\s+|an\s+|the\s+)?"
+        r"(?:(?:U\.?S\.?|United\s+States|DoD|federal|government|national)\s+)?"
+        r"(?:(?:Top\s+)?Secret|TS\s*/\s*SCI|security)\s+clearances?\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:(?:(?:U\.?S\.?|United\s+States|DoD|federal|government)\s+)?"
+        r"(?:(?:Top\s+)?Secret|TS\s*/\s*SCI|security)\s+clearance|TS\s*/\s*SCI)\s+"
+        r"(?:is\s+)?(?:required|mandatory|necessary|needed|"
+        r"a\s+(?:requirement|condition\s+of\s+employment|pre-?requisite))\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:requires?|requiring|must\s+(?:hold|have|possess|obtain|maintain)|"
+        r"need\s+to\s+(?:hold|have|obtain|maintain))\s+(?:an?\s+)?(?:active\s+)?"
+        r"(?:(?:(?:U\.?S\.?|United\s+States|DoD|federal|government)\s+)?"
+        r"(?:(?:Top\s+)?Secret|TS\s*/\s*SCI|security)\s+clearance|TS\s*/\s*SCI)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:(?:must\s+be|be|are|candidates?\s+must\s+be|U\.?S\.?)\s+clearable|"
+        r"clearable\s+(?:to|for)\s+(?:a\s+|an\s+)?(?:(?:Top\s+)?Secret|TS\s*/\s*SCI|security|DoD|government|U\.?S\.?))\b",
+        re.I,
+    ),
+]
+
+# ---------------------------------------------------------------------------
+# Sponsorship rules
+# ---------------------------------------------------------------------------
+
+_SPONSORSHIP_NOT_OFFERED_RES = [
+    re.compile(
+        r"\bwithout\s+(?:the\s+need\s+for\s+|need\s+for\s+|requiring\s+|"
+        r"restrictions\s+or\s+(?:the\s+)?need\s+for\s+|[\w-]+\s+){0,4}"
+        r"(?:future\s+|current\s+|employer\s+|company\s+|visa\s+|work\s+|employment\s+|immigration\s+){0,3}"
+        r"sponsorship\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:not|do\s+not|does\s+not|don['’]t|doesn['’]t|no\s+need\s+to)\s+require\s+"
+        r"(?:[\w-]+\s+){0,3}(?:visa\s+|work\s+|employment\s+|immigration\s+)?sponsorship\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:cannot|can\s+not|will\s+not|won['’]t|do\s+not|don['’]t|does\s+not|doesn['’]t|"
+        r"unable\s+to|not\s+able\s+to|not\s+currently\s+able\s+to)\s+"
+        r"(?:[\w-]+\s+){0,5}(?:"
+        r"sponsor(?:ing)?\s+(?:(?:applicants|candidates|individuals|students|interns|employees)\s+(?:for\s+)?)?"
+        r"(?:(?:a|an|any)\s+)?(?:(?:work|employment|immigration|U\.?S\.?|non[- ]?immigrant)\s+){0,2}"
+        r"(?:visas?|immigration|work\s+authori[sz]ation)\b|"
+        r"provide\s+(?:[\w-]+\s+){0,3}sponsorship\b|"
+        r"offer\s+(?:[\w-]+\s+){0,3}sponsorship\b|"
+        r"support\s+(?:[\w-]+\s+){0,3}sponsorship\b|"
+        r"take\s+over\s+sponsorship\b|"
+        r"consider\s+(?:candidates|applicants)\s+who\s+(?:may\s+|will\s+)?(?:require|need)\s+"
+        r"(?:[\w-]+\s+){0,4}sponsorship\b)",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:is|are)\s+not\s+(?:currently\s+)?(?:eligible\s+for|offering|providing|supporting)\s+"
+        r"(?:[\w-]+\s+){0,3}(?:visa\s+|work\s+|employment\s+|immigration(?:-related)?\s+)?sponsorship\b",
+        re.I,
+    ),
+    re.compile(
+        r"\bnot\s+currently\s+hiring\s+(?:candidates|applicants)[\w\s/-]{0,45}"
+        r"who\s+(?:will\s+|may\s+)?(?:need|require)[\w\s,-]{0,50}sponsorship\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:visa\s+|work\s+|employment\s+|immigration(?:-related)?\s+)?sponsorship\s+"
+        r"(?:is\s+|will\s+)?(?:not\s+(?:be\s+)?(?:available|provided|offered|supported|considered)|unavailable)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\bno\s+(?:visa|work|employment|immigration)(?:\s+(?:or\s+)?(?:visa|work|employment|immigration))?\s+sponsorship\b|"
+        r"\bno\s+sponsorship\s+(?:is\s+|will\s+be\s+)?(?:available|offered|provided)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\bdo\s+not\s+apply[\w\s]{0,35}if\s+you\s+(?:will\s+)?(?:need|require)[\w\s]{0,30}sponsorship\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:unrestricted|permanent(?:ly)?|indefinite(?:ly)?)\s+(?:[\w-]+\s+){0,3}"
+        r"(?:U\.?S\.?\s+|United\s+States\s+)?(?:work\s+authori[sz]ation|authori[sz]ed\s+to\s+work)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\bauthori[sz]ed\s+to\s+work\s+(?:in\s+the\s+(?:U\.?S\.?|United\s+States)\s+)?"
+        r"(?:permanently|indefinitely|without\s+restrictions?)\b",
+        re.I,
+    ),
+]
+
+_SPONSORSHIP_OFFERED_RES = [
+    re.compile(
+        r"\b(?:visa|employment|work|immigration)\s+sponsorship\s+(?:is|will\s+be)\s+"
+        r"(?:available|provided|offered)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:we|the\s+company|employer)\s+(?:do|will|can)\s+(?:provide|offer)\s+"
+        r"(?:[\w-]+\s+){0,2}(?:visa|employment|work|immigration)\s+sponsorship\b",
+        re.I,
+    ),
+]
+
+_NEGATIVE_PREFIX_RE = re.compile(r"\b(?:not|no|never|unable|cannot|can't|won't|don't|doesn't)\s*$", re.I)
+_INCLUSIVE_SPONSORSHIP_PREFIX_RE = re.compile(r"\b(?:with\s+or|whether\s+or\s+not|require\s+or|need\s+or)\s*$", re.I)
+_NARROW_VISA_CAVEAT_RE = re.compile(r"\b(?:new\s+H-?1B|J-?1(?:\s+visas?)?)\b", re.I)
+
+# ---------------------------------------------------------------------------
+# Graduation window -> class_years rules
+# ---------------------------------------------------------------------------
+
+_MONTH = (
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+)
+
+_GRAD_RANGE_RE = re.compile(
+    rf"\b(?:graduat(?:e|es|ing|ion)(?:\s+date)?|degree\s+completion)"
+    rf"(?:\s+(?:is|must\s+be|of|date\s+is))?\s+(?:between|from)\s+"
+    rf"{_MONTH}\.?\s+(?:\d{{1,2}},?\s+)?(?P<y1>20[2-3]\d)\s*"
+    rf"(?:and|to|through|thru|or|[-–—])\s*"
+    rf"{_MONTH}\.?\s+(?:\d{{1,2}},?\s+)?(?P<y2>20[2-3]\d)\b",
+    re.I,
+)
+
+_GRAD_YEAR_LIST_RE = re.compile(
+    r"\b(?:(?:target|expected|anticipated)\s+)?graduat(?:e|es|ing|ion)\s+"
+    r"(?:date|year|years|class)?\s*(?:of|in|:)?\s*"
+    r"(?P<years>20[2-3]\d(?:\s*(?:,|/|or|and|[-–—])\s*(?:or\s+)?20[2-3]\d){0,3})(?![0-9])",
+    re.I,
+)
+
+_CLASS_OF_RE = re.compile(
+    r"\bclass\s+of\s+(?P<years>20[2-3]\d(?:\s*(?:,|/|or|and|[-–—])\s*(?:or\s+)?20[2-3]\d){0,3})(?![0-9])",
+    re.I,
+)
+
+_OPEN_BOUND_AFTER_RE = re.compile(
+    r"^\s*(?:or\s+(?:later|after|earlier|before|beyond)|and\s+(?:later|after|beyond)|\+|onwards?)\b",
+    re.I,
+)
+
+_OPEN_BOUND_BEFORE_RE = re.compile(
+    r"\b(?:after|before|by|prior\s+to|no\s+(?:later|earlier)\s+than|on\s+or\s+(?:after|before)|through)\s*$",
+    re.I,
+)
+
+# ---------------------------------------------------------------------------
+# Degree rules
+# ---------------------------------------------------------------------------
+
+_DEGREE_CONTEXT_RE = re.compile(
+    r"\b(?:pursuing|enrolled(?:\s+full[- ]?time)?\s+in|working\s+towards?|studying\s+(?:for|towards?)|"
+    r"degree[- ]seeking|scheduled\s+to\s+obtain|remaining\s+in|"
+    r"must\s+(?:hold|have|be\s+enrolled\s+in)|currently\s+enrolled|"
+    r"active(?:ly)?\s+enrolled|student\s+(?:working|pursuing|in)|"
+    r"(?:bachelor['’]?s|master['’]?s|ph\.?d\.?|doctorate|undergraduate|B\.S\.|B\.A\.|M\.S\.|M\.A\.)\s+degree\b)",
+    re.I,
+)
+
+_DEGREE_EQUIV_RE = re.compile(
+    r"\b(?:equivalent\s+(?:practical\s+|work\s+|professional\s+)?experience|"
+    r"regardless\s+of\s+educational\s+background|"
+    r"high\s+school\s+diploma|GED\b)\b",
+    re.I,
+)
+
+_DEGREE_ASSOCIATE_RE = re.compile(r"\bassociate(?:['’]s)?\b", re.I)
+
+_DEGREE_LEVEL_RES = {
+    "bachelors": re.compile(
+        r"\b(?:bachelor(?:['’]s|s['’]?)?|undergraduate|undergrad|baccalaureate|B\.S\.|B\.A\.|BS/MS|BA/BS)\b",
+        re.I,
+    ),
+    "masters": re.compile(
+        r"\b(?:master(?:['’]s|s['’]?)?|M\.S\.|M\.A\.|MBA|MS/PhD|BS/MS)\b",
+        re.I,
+    ),
+    "phd": re.compile(
+        r"\b(?:Ph\.?D\.?|doctorate|doctoral|MS/PhD)\b",
+        re.I,
+    ),
+}
+
+_DEGREE_ABBREV_CASE_RES = {
+    "bachelors": re.compile(r"\b(?:BS|BA|BSc|BE|BEng)\b"),
+    "masters": re.compile(r"\b(?:MS|MA|MSc|MEng)\b"),
+}
+
+_GRADUATE_DEGREE_RE = re.compile(
+    r"\bgraduate\s+(?:degree|student|program|level)\b",
+    re.I,
+)
+
+_GENERIC_DEGREE_ONLY_RE = re.compile(
+    r"\b(?:pursuing|working\s+towards?|enrolled\s+in)\s+(?:a\s+|an\s+)?(?:college\s+|university\s+)?degree\b",
+    re.I,
+)
+
+# ---------------------------------------------------------------------------
+# Term rules
+# ---------------------------------------------------------------------------
+
+_SEASON_YEAR_RE = re.compile(
+    r"\b(?P<season>summer|spring|fall|autumn|winter)\s*(?:of\s+)?(?P<year>20[2-3]\d)\b|"
+    r"\b(?P<year2>20[2-3]\d)\s+(?P<season2>summer|spring|fall|autumn|winter)\b",
+    re.I,
+)
+
+_MONTH_RANGE_TERM_RES = [
+    (
+        "summer",
+        re.compile(
+            r"\b(?:June|Jun\.?)(?:\s+\d{1,2}(?:st|nd|rd|th)?,?)?(?:\s+20[2-3]\d)?\s*"
+            r"(?:[-–—]|\b(?:to|through|thru)\b)\s*(?:August|Aug\.?)(?:\s+\d{1,2}(?:st|nd|rd|th)?,?)?\s+(?P<year>20[2-3]\d)\b",
+            re.I,
+        ),
+    ),
+    (
+        "spring",
+        re.compile(
+            r"\b(?:January|Jan\.?)(?:\s+\d{1,2}(?:st|nd|rd|th)?,?)?(?:\s+20[2-3]\d)?\s*"
+            r"(?:[-–—]|\b(?:to|through|thru)\b)\s*(?:May|April|Apr\.?)(?:\s+\d{1,2}(?:st|nd|rd|th)?,?)?\s+(?P<year>20[2-3]\d)\b",
+            re.I,
+        ),
+    ),
+    (
+        "spring",
+        re.compile(
+            r"\b(?:February|Feb\.?)(?:\s+\d{1,2}(?:st|nd|rd|th)?,?)?(?:\s+20[2-3]\d)?\s*"
+            r"(?:[-–—]|\b(?:to|through|thru)\b)\s*(?:April|Apr\.?|May)(?:\s+\d{1,2}(?:st|nd|rd|th)?,?)?\s+(?P<year>20[2-3]\d)\b",
+            re.I,
+        ),
+    ),
+    (
+        "fall",
+        re.compile(
+            r"\b(?:September|Sep\.?|Sept\.?)(?:\s+\d{1,2}(?:st|nd|rd|th)?,?)?(?:\s+20[2-3]\d)?\s*"
+            r"(?:[-–—]|\b(?:to|through|thru)\b)\s*(?:December|Dec\.?|November|Nov\.?)(?:\s+\d{1,2}(?:st|nd|rd|th)?,?)?\s+(?P<year>20[2-3]\d)\b",
+            re.I,
+        ),
+    ),
+]
+
+_TERM_EXCLUDE_CONTEXT_RE = re.compile(
+    r"\b(?:graduat(?:e|es|ing|ion)|degree\s+completion|class\s+of|"
+    r"enrolled\s+(?:full[- ]?time\s+)?in\s+(?:fall|spring|summer|winter)|"
+    r"return(?:ing)?\s+to\s+(?:school|university|college|classes)|"
+    r"post[- ]internship|after\s+the\s+internship)\b",
+    re.I,
+)
+
+# ---------------------------------------------------------------------------
+# Work mode rules
+# ---------------------------------------------------------------------------
+
+_WORK_MODE_HYBRID_RE = re.compile(
+    r"\bhybrid\s+(?:role|position|internship|co-?op|work(?:place|ing)?|schedule|environment|"
+    r"model|arrangement|opportunity|in\s+[A-Z]|at\s+our|from\b|\d+[- ]?week)\b|"
+    r"\b(?:work|working|operates?|based)\s+(?:in\s+a\s+|on\s+a\s+)?hybrid\b|"
+    r"\bfull[- ]?time,\s*hybrid\b|"
+    r"\(\s*hybrid\s*\)|"
+    r"\bwork\s*(?:mode|type|arrangement|location)\s*[:–-]\s*hybrid\b",
+    re.I,
+)
+
+_WORK_MODE_HYBRID_TECH_RE = re.compile(
+    r"\bhybrid\s+(?:cloud|electric|vehicle|propulsion|power|energy|architecture|engine|systems?|learning|ai|ml)\b",
+    re.I,
+)
+
+_WORK_MODE_REMOTE_RE = re.compile(
+    r"\b(?:100%\s+|fully\s+|entirely\s+)?remote\s+(?:role|position|internship|co-?op|workplace|"
+    r"opportunity|job|eligible|friendly|arrangement|work\s+(?:arrangement|environment|option|available|is\s+being\s+considered))\b|"
+    r"\b(?:100%|fully|entirely)\s+remote\s+work\b|"
+    r"\bwork(?:ing)?\s+(?:100%|fully|entirely)\s+remotely\b|"
+    r"\bthis\s+(?:role|position|internship)\s+is\s+(?:100%\s+|fully\s+|entirely\s+)?remote\b|"
+    r"\(\s*(?:100%\s+|fully\s+)?remote\s*\)|"
+    r"\bwork\s*(?:mode|type|arrangement|location)\s*[:–-]\s*(?:100%\s+|fully\s+)?remote\b",
+    re.I,
+)
+
+_WORK_MODE_REMOTE_NEG_RE = re.compile(
+    r"\b(?:not\s+(?:a\s+)?remote|no\s+remote|unable\s+to\s+offer\s+remote|"
+    r"remote\s+(?:sensing|control|access|desktop|server|site|locations?|monitoring|work\s+is\s+not)|"
+    r"on-?site|in-?office|in\s+office|hybrid)\b",
+    re.I,
+)
+
+_WORK_MODE_MIXED_RE = re.compile(
+    r"\b(?:in[- ]?office\s+or\s+hybrid|on-?site\s+or\s+hybrid|hybrid\s+or\s+(?:in[- ]?office|on-?site|remote)|"
+    r"remote\s+or\s+(?:hybrid|on-?site|in[- ]?office))\b",
+    re.I,
+)
+
+_WORK_MODE_ONSITE_RE = re.compile(
+    r"\b(?:100%\s+|fully\s+)?(?:on-?site|in-?person|in-?office)\s+"
+    r"(?:role|position|internship|co-?op|work(?:place)?|experience|program|at\s+our|in\s+our|\d+\s+days)\b|"
+    r"\bthis\s+(?:role|position|internship)\s+is\s+(?:100%\s+|fully\s+)?(?:on-?site|in-?person|in-?office)\b|"
+    r"\b(?:required|expected)\s+to\s+work\s+(?:on-?site|in-?person|in\s+(?:the\s+)?office)\b|"
+    r"\(\s*(?:on-?site|in-?person|in-?office)\s*\)|"
+    r"\bwork\s*(?:mode|type|arrangement|location)\s*[:–-]\s*(?:on-?site|in-?person|in-?office)\b",
+    re.I,
+)
+
+
+def _iter_sectioned_segments(text: str):
+    """Yield (section, offset, segment_text) tracking preferred/required headings."""
+    section = "neutral"
+    for line_match in re.finditer(r"[^\n]+", text):
+        line_start = line_match.start()
+        line = line_match.group(0)
+        stripped = line.strip()
+        if len(stripped) <= 70:
+            if _PREFERRED_HEADING_RE.match(stripped):
+                section = "preferred"
+                continue
+            if _REQUIRED_HEADING_RE.match(stripped):
+                section = "required"
+                continue
+        for rel_off, seg in _split_line_segments(line):
+            yield section, line_start + rel_off, seg
+
+
+def _match_clearance_required(seg: str, section: str):
+    if section == "preferred":
+        return None
+    if (
+        _CLEARANCE_PREFERRED_RE.search(seg)
+        or _CLEARANCE_NEGATED_RE.search(seg)
+        or _NON_SECURITY_CLEARANCE_RE.search(seg)
+        or _NON_US_CLEARANCE_RE.search(seg)
+        or _STUDENT_VISA_CONTEXT_RE.search(seg)
+    ):
+        return None
+    for pat in _CLEARANCE_REQUIRED_RES:
+        m = pat.search(seg)
+        if m and not _has_preceding_negation(seg, m.start()):
+            return m
+    return None
+
+
+def _tag_citizenship(title: str, text: str) -> dict | None:
+    hits: list[tuple[str, str]] = []
+    sources = (
+        (title, (("neutral", off, seg) for off, seg in _iter_segments(title)) if title else ()),
+        (text, _iter_sectioned_segments(text) if text else ()),
+    )
+    for source, segments in sources:
+        if not source:
+            continue
+        for section, seg_off, seg in segments:
+            if _EEO_RE.search(seg):
+                continue
+            if _CITIZEN_OR_PR_RE.search(seg):
+                continue
+            if _HEDGED_SCOPE_RE.search(seg):
+                continue
+            m_clear = _match_clearance_required(seg, section)
+            # Ignore generic export-control / ITAR U.S. Person boilerplate unless explicit citizenship or clearance is required.
+            if _EXPORT_BOILERPLATE_RE.search(seg) and not m_clear and not re.search(
+                r"\b(?:U\.?S\.?|United\s+States)\s+citizenship\s+(?:is\s+)?(?:required|a\s+pre-?requisite)\b",
+                seg,
+                re.I,
+            ):
+                continue
+            m_not = _CITIZEN_NOT_REQUIRED_RE.search(seg)
+            if m_not:
+                ev = _extract_verbatim_quote(source, seg_off + m_not.start(), seg_off + m_not.end())
+                if ev:
+                    hits.append(("not_required", ev))
+                continue
+            if section == "preferred" or _CLEARANCE_PREFERRED_RE.search(seg) or _STUDENT_VISA_CONTEXT_RE.search(seg):
+                continue
+            matched = False
+            for pat in _CITIZEN_REQUIRED_RES:
+                m = pat.search(seg)
+                if m and not _has_preceding_negation(seg, m.start()):
+                    ev = _extract_verbatim_quote(source, seg_off + m.start(), seg_off + m.end())
+                    if ev:
+                        hits.append(("required", ev))
+                        matched = True
+                    break
+            if not matched and m_clear:
+                ev = _extract_verbatim_quote(source, seg_off + m_clear.start(), seg_off + m_clear.end())
+                if ev:
+                    hits.append(("required", ev))
+    values = {v for v, _ in hits}
+    if len(values) != 1:
+        return None
+    val, ev = hits[0]
+    return {"v": val, "src": "rules", "ev": ev}
+
+
+def _tag_sponsorship(title: str, text: str) -> dict | None:
+    hits: list[tuple[str, str]] = []
+    for source in (title, text):
+        if not source:
+            continue
+        for seg_off, seg in _iter_segments(source):
+            if _EEO_RE.search(seg) or _HEDGED_SCOPE_RE.search(seg):
+                continue
+            for pat in _SPONSORSHIP_NOT_OFFERED_RES:
+                m = pat.search(seg)
+                if not m:
+                    continue
+                prefix = seg[max(0, m.start() - 30):m.start()]
+                if _INCLUSIVE_SPONSORSHIP_PREFIX_RE.search(prefix):
+                    continue
+                if _NARROW_VISA_CAVEAT_RE.search(m.group(0)):
+                    continue
+                ev = _extract_verbatim_quote(source, seg_off + m.start(), seg_off + m.end())
+                if ev:
+                    hits.append(("not_offered", ev))
+                break
+            for pat in _SPONSORSHIP_OFFERED_RES:
+                m = pat.search(seg)
+                if m:
+                    prefix = seg[max(0, m.start() - 25):m.start()]
+                    if _NEGATIVE_PREFIX_RE.search(prefix):
+                        continue
+                    ev = _extract_verbatim_quote(source, seg_off + m.start(), seg_off + m.end())
+                    if ev:
+                        hits.append(("offered", ev))
+                    break
+    values = {v for v, _ in hits}
+    if len(values) != 1:
+        return None
+    val, ev = hits[0]
+    return {"v": val, "src": "rules", "ev": ev}
+
+
+def _tag_class_years(title: str, text: str) -> dict | None:
+    candidates: list[tuple[tuple[int, ...], str]] = []
+    for source in (title, text):
+        if not source:
+            continue
+        for seg_off, seg in _iter_segments(source):
+            if _EEO_RE.search(seg):
+                continue
+            # 1. Bounded month-year range: "graduation date between September 2027 to August 2028"
+            m = _GRAD_RANGE_RE.search(seg)
+            if m:
+                y1, y2 = int(m.group("y1")), int(m.group("y2"))
+                if 2024 <= y1 <= y2 <= 2035 and (y2 - y1) <= 4:
+                    ev = _extract_verbatim_quote(source, seg_off + m.start(), seg_off + m.end())
+                    if ev:
+                        candidates.append((tuple(range(y1, y2 + 1)), ev))
+                    continue
+
+            # 2. Explicit year list: "target graduation date of 2027 or 2028", "Graduation year 2026, 2027, or 2028", "Class of 2028"
+            for pat in (_GRAD_YEAR_LIST_RE, _CLASS_OF_RE):
+                m = pat.search(seg)
+                if not m:
+                    continue
+                before = seg[max(0, m.start() - 25):m.start()]
+                after = seg[m.end():m.end() + 25]
+                if _OPEN_BOUND_BEFORE_RE.search(before) or _OPEN_BOUND_AFTER_RE.search(after):
+                    continue
+                raw_years = [int(y) for y in re.findall(r"20[2-3]\d", m.group("years"))]
+                if not raw_years:
+                    continue
+                # If separated by a dash (e.g., 2027-2029), expand inclusive range.
+                if re.search(r"20[2-3]\d\s*[-–—]\s*20[2-3]\d", m.group("years")) and len(raw_years) == 2:
+                    y1, y2 = raw_years
+                    if 2024 <= y1 <= y2 <= 2035 and (y2 - y1) <= 4:
+                        years = tuple(range(y1, y2 + 1))
+                    else:
+                        continue
+                else:
+                    years = tuple(sorted(set(raw_years)))
+                if years and all(2024 <= y <= 2035 for y in years) and len(years) <= 5:
+                    ev = _extract_verbatim_quote(source, seg_off + m.start(), seg_off + m.end())
+                    if ev:
+                        candidates.append((years, ev))
+                    break
+
+    if not candidates:
+        return None
+    distinct = {yrs for yrs, _ in candidates}
+    if len(distinct) != 1:
+        return None
+    years, ev = candidates[0]
+    return {"v": list(years), "src": "rules", "ev": ev}
+
+
+def _extract_degree_levels(clause: str) -> list[str]:
+    found: set[str] = set()
+    for level, pat in _DEGREE_LEVEL_RES.items():
+        if pat.search(clause):
+            found.add(level)
+    for level, pat in _DEGREE_ABBREV_CASE_RES.items():
+        if pat.search(clause):
+            found.add(level)
+    if _GRADUATE_DEGREE_RE.search(clause):
+        found.add("masters")
+        found.add("phd")
+    return [lvl for lvl in DEGREE_ORDER if lvl in found]
+
+
+def _tag_degree(title: str, text: str) -> dict | None:
+    # Check title first for explicit student-track degree titles like "PhD Intern", "Master's Intern".
+    title_hits: list[tuple[list[str], str]] = []
+    if title:
+        for pat in (
+            re.compile(r"\b(Ph\.?D\.?)\s+(?:intern|co-?op)\b", re.I),
+            re.compile(r"\b(Master['’]?s|MBA)\s+(?:intern|co-?op)\b", re.I),
+            re.compile(r"\b(Undergrad(?:uate)?|Bachelor['’]?s)\s+(?:intern|co-?op)\b", re.I),
+        ):
+            m = pat.search(title)
+            if m:
+                levels = _extract_degree_levels(m.group(0))
+                if levels:
+                    ev = _extract_verbatim_quote(title, m.start(), m.end())
+                    if ev:
+                        title_hits.append((levels, ev))
+
+    required_hits: list[tuple[list[str], str]] = []
+    preferred_hits: list[tuple[list[str], str]] = []
+    has_required_generic_only = False
+    has_floor_waiver = False
+
+    section = "neutral"
+    for line_match in re.finditer(r"[^\n]+", text or ""):
+        line_start = line_match.start()
+        line = line_match.group(0)
+        stripped = line.strip()
+        if len(stripped) <= 70:
+            if _PREFERRED_HEADING_RE.match(stripped):
+                section = "preferred"
+                continue
+            if _REQUIRED_HEADING_RE.match(stripped):
+                section = "required"
+                continue
+
+        for rel_off, seg in _split_line_segments(line):
+            seg_off = line_start + rel_off
+            if not seg.strip() or _EEO_RE.search(seg):
+                continue
+
+            is_pref = section == "preferred" or bool(
+                re.search(r"\b(?:preferred|nice\s+to\s+have|ideal\s+candidate|a\s+plus|desired)\b", seg, re.I)
+            )
+            if _DEGREE_EQUIV_RE.search(seg):
+                if not is_pref:
+                    has_floor_waiver = True
+                continue
+            if not _DEGREE_CONTEXT_RE.search(seg):
+                continue
+            if _DEGREE_ASSOCIATE_RE.search(seg):
+                if not is_pref:
+                    has_floor_waiver = True
+                continue
+
+            levels = _extract_degree_levels(seg)
+            if not levels:
+                if not is_pref and _GENERIC_DEGREE_ONLY_RE.search(seg):
+                    has_required_generic_only = True
+                continue
+
+            m_ctx = _DEGREE_CONTEXT_RE.search(seg)
+            ev = _extract_verbatim_quote(text, seg_off + m_ctx.start(), seg_off + m_ctx.end())
+            if not ev:
+                continue
+            if is_pref:
+                preferred_hits.append((levels, ev))
+            else:
+                required_hits.append((levels, ev))
+
+    if has_floor_waiver:
+        return None
+    if required_hits:
+        # Union levels if all required hits agree on minimum level; if ambiguous, take the lowest floor or omit?
+        # Keep precision high: union all explicitly accepted levels across required statements if consistent floor.
+        min_levels = {h[0][0] for h in required_hits}
+        if len(min_levels) > 1:
+            return None
+        merged = [lvl for lvl in DEGREE_ORDER if any(lvl in h[0] for h in required_hits)]
+        return {"v": merged, "src": "rules", "ev": required_hits[0][1]}
+    if title_hits:
+        return {"v": title_hits[0][0], "src": "rules", "ev": title_hits[0][1]}
+    if has_required_generic_only:
+        return None
+    return None
+
+
+def _find_terms_in_source(source: str, *, skip_grad_context: bool) -> list[tuple[str, str]]:
+    hits: list[tuple[str, str]] = []
+    if not source:
+        return hits
+    for seg_off, seg in _iter_segments(source):
+        if skip_grad_context and _TERM_EXCLUDE_CONTEXT_RE.search(seg):
+            continue
+        for m in _SEASON_YEAR_RE.finditer(seg):
+            season = (m.group("season") or m.group("season2")).lower().replace("autumn", "fall")
+            year = m.group("year") or m.group("year2")
+            ev = _extract_verbatim_quote(source, seg_off + m.start(), seg_off + m.end())
+            if ev:
+                hits.append((f"{season}_{year}", ev))
+        for season, pat in _MONTH_RANGE_TERM_RES:
+            for m in pat.finditer(seg):
+                year = m.group("year")
+                ev = _extract_verbatim_quote(source, seg_off + m.start(), seg_off + m.end())
+                if ev:
+                    hits.append((f"{season}_{year}", ev))
+    return hits
+
+
+def _tag_term(title: str, text: str) -> dict | None:
+    title_hits = _find_terms_in_source(title, skip_grad_context=False)
+    title_vals = {v for v, _ in title_hits}
+    if len(title_vals) == 1:
+        val, ev = title_hits[0]
+        return {"v": val, "src": "rules", "ev": ev}
+    if len(title_vals) > 1:
+        return None
+
+    body_hits = _find_terms_in_source(text, skip_grad_context=True)
+    body_vals = {v for v, _ in body_hits}
+    if len(body_vals) == 1:
+        val, ev = body_hits[0]
+        return {"v": val, "src": "rules", "ev": ev}
+    return None
+
+
+def _tag_work_mode(title: str, text: str) -> dict | None:
+    hits: list[tuple[str, str]] = []
+    for source in (title, text):
+        if not source:
+            continue
+        for seg_off, seg in _iter_segments(source):
+            if _EEO_RE.search(seg) or _WORK_MODE_MIXED_RE.search(seg):
+                continue
+            if not _WORK_MODE_HYBRID_TECH_RE.search(seg):
+                m = _WORK_MODE_HYBRID_RE.search(seg)
+                if m:
+                    ev = _extract_verbatim_quote(source, seg_off + m.start(), seg_off + m.end())
+                    if ev:
+                        hits.append(("hybrid", ev))
+            if not _WORK_MODE_REMOTE_NEG_RE.search(seg):
+                m = _WORK_MODE_REMOTE_RE.search(seg)
+                if m:
+                    ev = _extract_verbatim_quote(source, seg_off + m.start(), seg_off + m.end())
+                    if ev:
+                        hits.append(("remote", ev))
+            m = _WORK_MODE_ONSITE_RE.search(seg)
+            if m:
+                ev = _extract_verbatim_quote(source, seg_off + m.start(), seg_off + m.end())
+                if ev:
+                    hits.append(("onsite", ev))
+    values = {v for v, _ in hits}
+    if len(values) != 1:
+        return None
+    val, ev = hits[0]
+    return {"v": val, "src": "rules", "ev": ev}
+
+
+def tag_posting(title: str, description: str) -> dict:
+    """Produce feed-shaped rule tags with <= 140-char verbatim quotes from title or description."""
+    title = title or ""
+    text = description or ""
+    tags: dict = {}
+    extractors = (
+        ("citizenship", _tag_citizenship),
+        ("sponsorship", _tag_sponsorship),
+        ("class_years", _tag_class_years),
+        ("degree", _tag_degree),
+        ("term", _tag_term),
+        ("work_mode", _tag_work_mode),
+    )
+    for key, fn in extractors:
+        entry = fn(title, text)
+        if entry is None:
+            continue
+        ev = entry["ev"]
+        if not ev or len(ev) > MAX_EV_CHARS or (ev not in text and ev not in title):
+            continue
+        tags[key] = entry
+    return tags
+
+
+def model_tagger(rows: list[dict]) -> list[dict]:
+    """Extension hook for optional external tagger. No-op unless KNOCKOUT_URL is set."""
+    if not os.environ.get("KNOCKOUT_URL", "").strip():
+        return rows
+    return rows

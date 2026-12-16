@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>InternHarness — Live Internship Feed</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to postings</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand">
+        <h1 class="brand-title"><a href="./" id="brand-link">InternHarness</a></h1>
+        <p class="brand-tagline">Internships pulled straight from company job boards every 10 minutes. Filtered for who can actually apply.</p>
+      </div>
+      <nav class="view-nav" aria-label="Primary views">
+        <button type="button" id="nav-feed" class="nav-btn is-active" aria-current="page">
+          Feed
+        </button>
+        <button type="button" id="nav-mylist" class="nav-btn">
+          My list <span id="nav-mylist-count" class="count-pill">0</span>
+        </button>
+      </nav>
+    </div>
+    <div class="meta-strip">
+      <div class="container meta-strip-inner">
+        <p id="feed-meta" class="feed-meta" aria-live="polite">Loading feed…</p>
+        <p id="storage-warning" class="storage-warning" role="status" hidden></p>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container main-content" tabindex="-1">
+    <section id="error-banner" class="error-banner" role="alert" hidden>
+      <div class="error-banner-body">
+        <strong id="error-title">Could not load the internship feed.</strong>
+        <p id="error-detail" class="error-detail"></p>
+      </div>
+      <button type="button" id="retry-btn" class="btn btn-primary">Retry</button>
+    </section>
+
+    <section id="feed-view" aria-label="Internship feed">
+      <form id="filter-form" class="filters" aria-label="Filter postings" autocomplete="off">
+        <div class="filter-top-row">
+          <div class="search-wrap">
+            <label for="filter-q" class="sr-only">Search company, title, or location</label>
+            <input
+              id="filter-q"
+              name="q"
+              type="search"
+              class="input-search"
+              placeholder="Search company, title, or location…"
+              spellcheck="false"
+            >
+          </div>
+          <button
+            type="button"
+            id="toggle-filters-btn"
+            class="btn btn-secondary mobile-only"
+            aria-expanded="false"
+            aria-controls="filter-drawer"
+          >
+            Filters <span id="active-filter-badge" class="count-pill" hidden>0</span>
+          </button>
+        </div>
+
+        <div id="filter-drawer" class="filter-drawer">
+          <div class="filter-grid">
+            <fieldset class="filter-group role-fieldset">
+              <legend class="filter-label">Role family</legend>
+              <div id="filter-roles" class="role-pills" role="group" aria-label="Role families"></div>
+            </fieldset>
+
+            <div class="filter-selects">
+              <div class="select-group">
+                <label for="filter-term" class="filter-label">Term</label>
+                <select id="filter-term" name="term" class="select-control">
+                  <option value="">All terms</option>
+                </select>
+              </div>
+
+              <div class="select-group">
+                <label for="filter-ats" class="filter-label">ATS</label>
+                <select id="filter-ats" name="ats" class="select-control">
+                  <option value="">All boards</option>
+                </select>
+              </div>
+
+              <div class="select-group">
+                <label for="filter-year" class="filter-label">Class year</label>
+                <select id="filter-year" name="year" class="select-control">
+                  <option value="">Any grad year</option>
+                </select>
+              </div>
+
+              <div class="select-group">
+                <label for="filter-degree" class="filter-label">Degree</label>
+                <select id="filter-degree" name="deg" class="select-control">
+                  <option value="">Any degree</option>
+                </select>
+              </div>
+            </div>
+
+            <fieldset class="filter-group toggles-fieldset">
+              <legend class="filter-label">Eligibility &amp; recency</legend>
+              <div class="toggle-list">
+                <label class="toggle-chip">
+                  <input type="checkbox" id="filter-us">
+                  <span>US only</span>
+                </label>
+                <label class="toggle-chip">
+                  <input type="checkbox" id="filter-no-cit">
+                  <span>Hide US-citizen-only</span>
+                </label>
+                <label class="toggle-chip">
+                  <input type="checkbox" id="filter-no-spon">
+                  <span>Hide no-sponsorship</span>
+                </label>
+                <label class="toggle-chip">
+                  <input type="checkbox" id="filter-new24h">
+                  <span>New in last 24h</span>
+                </label>
+                <label class="toggle-chip" id="since-visit-label">
+                  <input type="checkbox" id="filter-since-visit">
+                  <span id="since-visit-text">New since my last visit</span>
+                </label>
+                <label class="toggle-chip">
+                  <input type="checkbox" id="filter-older">
+                  <span>Include older postings</span>
+                </label>
+              </div>
+              <p class="filter-hint">
+                Showing postings from the last 30 days by default. Eligibility filters only hide postings explicitly tagged as ineligible; unknown and pending postings stay visible with an <strong>Unverified</strong> mark.
+              </p>
+            </fieldset>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <p id="results-status" class="results-status" aria-live="polite">Loading postings…</p>
+          <div class="toolbar-actions">
+            <label id="show-hidden-wrap" class="inline-check" hidden>
+              <input type="checkbox" id="toggle-show-hidden">
+              <span id="show-hidden-text">Show hidden</span>
+            </label>
+            <button type="button" id="copy-link-btn" class="btn btn-ghost">Copy filter link</button>
+            <button type="button" id="reset-filters-btn" class="btn btn-ghost" hidden>Reset filters</button>
+          </div>
+        </div>
+      </form>
+
+      <ol id="posting-list" class="posting-list" aria-label="Internship postings"></ol>
+
+      <div id="empty-feed" class="empty-state" hidden>
+        <p id="empty-feed-msg">No postings match your current filters.</p>
+        <button type="button" id="empty-reset-btn" class="btn btn-secondary">Clear filters</button>
+      </div>
+
+      <div id="pagination" class="pagination" hidden>
+        <p id="pagination-info" class="pagination-info"></p>
+        <button type="button" id="show-more-btn" class="btn btn-secondary">Show 100 more</button>
+      </div>
+    </section>
+
+    <section id="mylist-view" aria-label="My saved and applied internships" hidden>
+      <div class="mylist-header">
+        <div class="subtabs" role="tablist" aria-label="Tracker lists">
+          <button type="button" class="subtab is-active" data-tab="active" role="tab" aria-selected="true">
+            Saved &amp; Applied <span id="tab-count-active" class="count-pill">0</span>
+          </button>
+          <button type="button" class="subtab" data-tab="saved" role="tab" aria-selected="false">
+            Saved <span id="tab-count-saved" class="count-pill">0</span>
+          </button>
+          <button type="button" class="subtab" data-tab="applied" role="tab" aria-selected="false">
+            Applied <span id="tab-count-applied" class="count-pill">0</span>
+          </button>
+          <button type="button" class="subtab" data-tab="hidden" role="tab" aria-selected="false">
+            Hidden <span id="tab-count-hidden" class="count-pill">0</span>
+          </button>
+        </div>
+
+        <div class="io-actions">
+          <button type="button" id="export-json-btn" class="btn btn-secondary">Export JSON</button>
+          <button type="button" id="export-csv-btn" class="btn btn-secondary">Export CSV</button>
+          <label class="btn btn-secondary file-label">
+            Import JSON
+            <input type="file" id="import-json-input" accept="application/json,.json" class="sr-only">
+          </label>
+        </div>
+      </div>
+
+      <p id="mylist-feedback" class="mylist-feedback" aria-live="polite" hidden></p>
+
+      <ol id="mylist-list" class="posting-list" aria-label="Tracked postings"></ol>
+
+      <div id="empty-mylist" class="empty-state" hidden>
+        <p id="empty-mylist-msg">No saved or applied internships yet.</p>
+        <button type="button" id="back-to-feed-btn" class="btn btn-secondary">Browse feed</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a id="repo-footer-link" href="https://github.com/arnoldokoye/internharness" target="_blank" rel="noopener noreferrer">
+        GitHub repository
+      </a>
+      <span class="footer-sep" aria-hidden="true">·</span>
+      <span>Free. No accounts. No tracking.</span>
+    </div>
+  </footer>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

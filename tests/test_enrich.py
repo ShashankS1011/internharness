@@ -1,0 +1,409 @@
+"""Tests for description fetching, caching, host budgets, and incomplete-board detail closures."""
+
+import asyncio
+import json
+
+import httpx
+
+from internharness.enrich import DETAIL_BUDGET_PER_HOST, enrich_state, load_cache, save_cache
+from internharness.state import apply_poll, empty_state
+
+
+def _posting(board: str, ats: str, suffix: str, title: str, url: str, updated: str | None = None):
+    return {
+        "id": f"{board}:{suffix}",
+        "company": "ExampleCo",
+        "title": title,
+        "location": "San Francisco, CA",
+        "url": url,
+        "ats": ats,
+        "ats_published_at": "2026-12-10T00:00:00Z",
+        "ats_updated_at": updated,
+        "term_guess": None,
+        "role_family": "CS",
+        "us_flag": "US",
+    }
+
+
+def _poll_result(board: str, ats: str, postings: list[dict], *, complete: bool = True):
+    return {
+        "board": board,
+        "ats": ats,
+        "ok": True,
+        "complete": complete,
+        "postings": postings,
+        "requests": 1,
+    }
+
+
+def test_cheapest_endpoints_and_incremental_caching_across_all_six_ats(tmp_path):
+    gh_board = "greenhouse:acme"
+    lv_board = "lever:beta"
+    ab_board = "ashby:gamma"
+    sr_board = "smartrecruiters:DeltaCorp"
+    wk_board = "workable:epsilon"
+    wd_board = "workday:nvidia/wd5/nvidiaexternalcareersite"
+
+    gh1 = _posting(gh_board, "greenhouse", "101", "Summer 2027 SWE Intern", "https://boards.greenhouse.io/acme/jobs/101")
+    gh2 = _posting(gh_board, "greenhouse", "102", "Summer 2027 Data Intern", "https://boards.greenhouse.io/acme/jobs/102")
+    lv1 = _posting(lv_board, "lever", "abc", "ML Intern", "https://jobs.lever.co/beta/abc")
+    ab1 = _posting(ab_board, "ashby", "def", "Systems Intern", "https://jobs.ashbyhq.com/gamma/def")
+    sr1 = _posting(sr_board.lower(), "smartrecruiters", "uuid-1", "Embedded Intern", "https://jobs.smartrecruiters.com/DeltaCorp/7440001")
+    wk1 = _posting(wk_board, "workable", "SHORT1", "Security Intern", "https://apply.workable.com/epsilon/j/SHORT1")
+    wd1 = _posting(
+        wd_board,
+        "workday",
+        "JR100",
+        "AI Research Intern",
+        "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite/job/Santa-Clara/AI-Intern_JR100",
+    )
+
+    state = apply_poll(
+        empty_state(),
+        [
+            _poll_result(gh_board, "greenhouse", [gh1, gh2]),
+            _poll_result(lv_board, "lever", [lv1]),
+            _poll_result(ab_board, "ashby", [ab1]),
+            _poll_result(sr_board.lower(), "smartrecruiters", [sr1]),
+            _poll_result(wk_board, "workable", [wk1]),
+            _poll_result(wd_board, "workday", [wd1], complete=False),
+        ],
+        observed_at="2026-12-16T10:00:00Z",
+    )
+
+    urls_hit = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        urls_hit.append(url)
+        if url == "https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true":
+            return httpx.Response(200, json={
+                "jobs": [
+                    {"id": 101, "content": "&lt;p&gt;US citizenship required. Pursuing a Bachelor's degree.&lt;/p&gt;"},
+                    {"id": 102, "content": "<p>Work visa sponsorship is not available for this role.</p>"},
+                ]
+            })
+        if url == "https://api.lever.co/v0/postings/beta?mode=json":
+            return httpx.Response(200, json=[
+                {
+                    "id": "abc",
+                    "descriptionPlain": "Join our Summer 2027 internship.",
+                    "lists": [{"text": "Qualifications", "content": "<li>Currently pursuing a Master's or PhD degree.</li>"}],
+                    "additionalPlain": "This is a hybrid role.",
+                }
+            ])
+        if url == "https://api.ashbyhq.com/posting-api/job-board/gamma":
+            return httpx.Response(200, json={
+                "jobs": [
+                    {
+                        "id": "def",
+                        "jobUrl": "https://jobs.ashbyhq.com/gamma/def",
+                        "descriptionPlain": "Visa sponsorship is available for this position. Graduating in 2027 or 2028.",
+                    }
+                ]
+            })
+        if url == "https://api.smartrecruiters.com/v1/companies/DeltaCorp/postings/7440001":
+            return httpx.Response(200, json={
+                "active": True,
+                "jobAd": {
+                    "sections": {
+                        "qualifications": {"title": "Qualifications", "text": "<p>Unrestricted permanent US work authorization.</p>"}
+                    }
+                },
+            })
+        if url == "https://apply.workable.com/api/v2/accounts/epsilon/jobs/SHORT1":
+            return httpx.Response(200, json={
+                "description": "<p>This is a fully remote internship.</p>",
+                "requirements": "<p>Pursuing a Bachelor's degree in Computer Science.</p>",
+            })
+        if url == "https://nvidia.wd5.myworkdayjobs.com/wday/cxs/nvidia/NVIDIAExternalCareerSite/job/Santa-Clara/AI-Intern_JR100":
+            return httpx.Response(200, json={
+                "jobPostingInfo": {
+                    "jobDescription": "<p>Spring 2027 internship. We will not sponsor visas.</p>",
+                    "canApply": True,
+                }
+            })
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    state, cache, summary = asyncio.run(
+        enrich_state(state, {}, observed_at="2026-12-16T10:05:00Z", transport=transport)
+    )
+
+    # 2 Greenhouse postings fetched with ONE ?content=true board request -> 6 total requests for 7 postings!
+    assert summary["requests"] == 6
+    assert summary["fetched"] == 7
+    assert summary["tagged"] == 7
+    assert summary["errors"] == 0
+    assert "https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true" in urls_hit
+    assert "https://nvidia.wd5.myworkdayjobs.com/wday/cxs/nvidia/NVIDIAExternalCareerSite/job/Santa-Clara/AI-Intern_JR100" in urls_hit
+
+    assert state["postings"][gh1["id"]]["tags"]["citizenship"]["v"] == "required"
+    assert state["postings"][gh1["id"]]["tags"]["degree"]["v"] == ["bachelors"]
+    assert state["postings"][gh2["id"]]["tags"]["sponsorship"]["v"] == "not_offered"
+    assert state["postings"][lv1["id"]]["tags"]["degree"]["v"] == ["masters", "phd"]
+    assert state["postings"][lv1["id"]]["tags"]["work_mode"]["v"] == "hybrid"
+    assert state["postings"][ab1["id"]]["tags"]["sponsorship"]["v"] == "offered"
+    assert state["postings"][ab1["id"]]["tags"]["class_years"]["v"] == [2027, 2028]
+    assert state["postings"][sr1["id"]]["tags"]["sponsorship"]["v"] == "not_offered"
+    assert state["postings"][wk1["id"]]["tags"]["work_mode"]["v"] == "remote"
+    assert state["postings"][wd1["id"]]["tags"]["term"]["v"] == "spring_2027"
+    assert state["postings"][wd1["id"]]["tags"]["sponsorship"]["v"] == "not_offered"
+    assert all(rec["tag_status"] == "rules" for rec in state["postings"].values())
+
+    # Round-trip cache persistence (.jsonl.gz) with deterministic output bytes.
+    cache_path = tmp_path / "state" / "descriptions.jsonl.gz"
+    save_cache(cache_path, cache)
+    first_bytes = cache_path.read_bytes()
+    reloaded = load_cache(cache_path)
+    assert reloaded == cache
+    save_cache(cache_path, reloaded)
+    assert cache_path.read_bytes() == first_bytes
+
+    # Re-running enrich with unchanged listings makes ZERO HTTP requests!
+    urls_hit.clear()
+    state2, cache2, summary2 = asyncio.run(
+        enrich_state(state, reloaded, observed_at="2026-12-16T10:15:00Z", transport=transport)
+    )
+    assert summary2["requests"] == 0
+    assert urls_hit == []
+
+    # Changing one listing's updated_at triggers fetching ONLY that board/posting.
+    gh1_updated = gh1 | {"ats_updated_at": "2026-12-16T11:00:00Z"}
+    state3 = apply_poll(
+        state2,
+        [_poll_result(gh_board, "greenhouse", [gh1_updated, gh2])],
+        observed_at="2026-12-16T11:00:00Z",
+    )
+    urls_hit.clear()
+    _, _, summary3 = asyncio.run(
+        enrich_state(state3, cache2, observed_at="2026-12-16T11:05:00Z", transport=transport)
+    )
+    assert summary3["requests"] == 1
+    assert urls_hit == ["https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true"]
+
+
+def test_detail_check_closes_confirmed_gone_postings_on_incomplete_workday_board():
+    wd_board = "workday:adobe/wd5/external_experienced"
+    p_gone_404 = _posting(
+        wd_board, "workday", "R404", "Intern 404",
+        "https://adobe.wd5.myworkdayjobs.com/external_experienced/job/SJ/Intern_R404",
+    )
+    p_gone_msg = _posting(
+        wd_board, "workday", "RMSG", "Intern Unavailable",
+        "https://adobe.wd5.myworkdayjobs.com/external_experienced/job/SJ/Intern_RMSG",
+    )
+    p_still_open = _posting(
+        wd_board, "workday", "ROPEN", "Intern Open",
+        "https://adobe.wd5.myworkdayjobs.com/external_experienced/job/SJ/Intern_ROPEN",
+    )
+    p_transient = _posting(
+        wd_board, "workday", "R503", "Intern Transient",
+        "https://adobe.wd5.myworkdayjobs.com/external_experienced/job/SJ/Intern_R503",
+    )
+    p_seen = _posting(
+        wd_board, "workday", "RSEEN", "Intern Seen",
+        "https://adobe.wd5.myworkdayjobs.com/external_experienced/job/SJ/Intern_RSEEN",
+    )
+
+    state = apply_poll(
+        empty_state(),
+        [_poll_result(wd_board, "workday", [p_gone_404, p_gone_msg, p_still_open, p_transient, p_seen], complete=False)],
+        observed_at="2026-12-16T10:00:00Z",
+    )
+    # Next incomplete poll only sees p_seen; none of the unseen postings get missing_count incremented.
+    state = apply_poll(
+        state,
+        [_poll_result(wd_board, "workday", [p_seen], complete=False)],
+        observed_at="2026-12-16T10:10:00Z",
+    )
+    assert all(rec["missing_count"] == 0 and rec["closed_at"] is None for rec in state["postings"].values())
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("R404"):
+            return httpx.Response(404)
+        if path.endswith("RMSG"):
+            return httpx.Response(200, json={"errorCode": "JOB_NOT_FOUND", "message": "This job is no longer available."})
+        if path.endswith("R503"):
+            return httpx.Response(503, headers={"Retry-After": "0"})
+        return httpx.Response(200, json={"jobPostingInfo": {"jobDescription": "<p>Summer 2027 intern.</p>", "canApply": True}})
+
+    state, _, summary = asyncio.run(
+        enrich_state(state, {}, observed_at="2026-12-16T10:15:00Z", transport=httpx.MockTransport(handler))
+    )
+    assert summary["closed_by_detail"] == 2
+    assert state["postings"][p_gone_404["id"]]["closed_at"] == "2026-12-16T10:15:00Z"
+    assert state["postings"][p_gone_msg["id"]]["closed_at"] == "2026-12-16T10:15:00Z"
+    # Confirmed-open and transient-error postings stay open!
+    assert state["postings"][p_still_open["id"]]["closed_at"] is None
+    assert state["postings"][p_transient["id"]]["closed_at"] is None
+
+
+def test_host_budget_and_oldest_first_backlog_carryover():
+    assert DETAIL_BUDGET_PER_HOST == 150
+    wd_board = "workday:nvidia/wd5/nvidiaexternalcareersite"
+    rows = [
+        _posting(
+            wd_board, "workday", f"R{i}", f"Intern {i}",
+            f"https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite/job/SC/Intern_R{i}",
+        )
+        for i in range(5)
+    ]
+    state = empty_state()
+    for i, row in enumerate(rows):
+        state = apply_poll(
+            state,
+            [_poll_result(wd_board, "workday", rows[: i + 1], complete=False)],
+            observed_at=f"2026-12-16T10:0{i}:00Z",
+        )
+
+    fetched_order = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        fetched_order.append(request.url.path.rsplit("_", 1)[-1])
+        return httpx.Response(200, json={"jobPostingInfo": {"jobDescription": "<p>Summer 2027.</p>"}})
+
+    transport = httpx.MockTransport(handler)
+    # Run 1 with budget=2 fetches oldest 2 (R0, R1), leaves 3 in backlog.
+    state, cache, s1 = asyncio.run(
+        enrich_state(state, {}, observed_at="2026-12-16T10:10:00Z", budget_per_host=2, transport=transport)
+    )
+    assert s1["requests"] == 2
+    assert s1["backlog_remaining"] == 3
+    assert set(fetched_order) == {"R0", "R1"}
+
+    # Run 2 with budget=2 fetches next oldest 2 (R2, R3), leaves 1 in backlog.
+    fetched_order.clear()
+    state, cache, s2 = asyncio.run(
+        enrich_state(state, cache, observed_at="2026-12-16T10:20:00Z", budget_per_host=2, transport=transport)
+    )
+    assert s2["requests"] == 2
+    assert s2["backlog_remaining"] == 1
+    assert set(fetched_order) == {"R2", "R3"}
+
+    # Run 3 finishes R4.
+    fetched_order.clear()
+    state, cache, s3 = asyncio.run(
+        enrich_state(state, cache, observed_at="2026-12-16T10:30:00Z", budget_per_host=2, transport=transport)
+    )
+    assert s3["requests"] == 1
+    assert s3["backlog_remaining"] == 0
+    assert fetched_order == ["R4"]
+
+
+def test_workday_detail_start_date_sets_ats_published_at_and_survives_repolls():
+    wd_board = "workday:nvidia/wd5/nvidiaexternalcareersite"
+    wd_row = _posting(
+        wd_board,
+        "workday",
+        "JR2027176",
+        "DFT Intern - 2027",
+        "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite/job/China-Shanghai/DFT-Intern---2027_JR2027176",
+    ) | {"ats_published_at": None}
+
+    state = apply_poll(
+        empty_state(),
+        [_poll_result(wd_board, "workday", [wd_row], complete=False)],
+        observed_at="2026-12-16T10:00:00Z",
+    )
+    assert state["postings"][wd_row["id"]]["posting"]["ats_published_at"] is None
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={
+            "jobPostingInfo": {
+                "title": "DFT Intern - 2027",
+                "jobDescription": "<p>Pursuing MS/PhD in EE.</p>",
+                "postedOn": "Posted 30+ Days Ago",
+                "startDate": "2026-10-13",
+                "canApply": True,
+            }
+        })
+
+    transport = httpx.MockTransport(handler)
+    state, cache, s1 = asyncio.run(
+        enrich_state(state, {}, observed_at="2026-12-16T10:05:00Z", transport=transport)
+    )
+    assert s1["requests"] == 1
+    assert state["postings"][wd_row["id"]]["posting"]["ats_published_at"] == "2026-10-13"
+    assert state["postings"][wd_row["id"]]["detail_published_at"] == "2026-10-13"
+
+    # Re-polling the list with "Posted 30+ Days Ago" (ats_published_at=None) preserves startDate
+    # and does NOT trigger redundant detail re-fetches!
+    state = apply_poll(
+        state,
+        [_poll_result(wd_board, "workday", [wd_row], complete=False)],
+        observed_at="2026-12-16T10:15:00Z",
+    )
+    assert state["postings"][wd_row["id"]]["posting"]["ats_published_at"] == "2026-10-13"
+
+    _, _, s2 = asyncio.run(
+        enrich_state(state, cache, observed_at="2026-12-16T10:20:00Z", transport=transport)
+    )
+    assert s2["requests"] == 0
+
+
+def test_enrich_throttles_incomplete_recheck_and_prunes_old_closed_cache():
+    wd_board = "workday:nvidia/wd5/nvidiaexternalcareersite"
+    p1 = _posting(
+        wd_board, "workday", "JR1", "Software Intern",
+        "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite/job/SC/Intern_JR1",
+    )
+    p2 = _posting(
+        wd_board, "workday", "JR2", "Data Intern",
+        "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite/job/SC/Intern_JR2",
+    )
+    state = apply_poll(
+        empty_state(),
+        [_poll_result(wd_board, "workday", [p1], complete=False)],
+        observed_at="2026-12-16T08:00:00Z",
+    )
+    # Seed a >90d closed posting in state + cache to verify cache pruning.
+    state["postings"]["greenhouse:old:1"] = {
+        "board": "greenhouse:old",
+        "posting": _posting("greenhouse:old", "greenhouse", "1", "Old Intern", "https://boards.greenhouse.io/old/jobs/1"),
+        "first_seen_at": "2026-01-01T00:00:00Z",
+        "first_seen_exact": True,
+        "last_seen_at": "2026-01-01T00:00:00Z",
+        "missing_count": 2,
+        "closed_at": "2026-06-01T00:00:00Z",
+        "tags": {},
+        "tag_status": "rules",
+    }
+    cache = {
+        "greenhouse:old:1": {"id": "greenhouse:old:1", "sha256": "abc", "fetched_at": "2026-01-01T00:00:00Z", "text": "old"},
+        "greenhouse:orphan:2": {"id": "greenhouse:orphan:2", "sha256": "def", "fetched_at": "2026-01-01T00:00:00Z", "text": "orphan"},
+    }
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(200, json={"jobPostingInfo": {"jobDescription": "<p>Open.</p>", "canApply": True}})
+    )
+    state, cache, s1 = asyncio.run(
+        enrich_state(state, cache, observed_at="2026-12-16T08:05:00Z", transport=transport)
+    )
+    assert s1["requests"] == 1
+    assert "greenhouse:old:1" not in cache
+    assert "greenhouse:orphan:2" not in cache
+    assert p1["id"] in cache
+
+    # 10 minutes later, incomplete poll only sees p2; p1 was detail-checked 10m ago (<6h), so no re-check yet.
+    state = apply_poll(
+        state,
+        [_poll_result(wd_board, "workday", [p2], complete=False)],
+        observed_at="2026-12-16T08:15:00Z",
+    )
+    state, cache, s2 = asyncio.run(
+        enrich_state(state, cache, observed_at="2026-12-16T08:20:00Z", transport=transport)
+    )
+    # Only p2 needs fetching; p1 re-check is throttled.
+    assert s2["requests"] == 1
+
+    # 7 hours later, another incomplete poll sees p2; p1 re-check now runs.
+    state = apply_poll(
+        state,
+        [_poll_result(wd_board, "workday", [p2], complete=False)],
+        observed_at="2026-12-16T15:00:00Z",
+    )
+    state, cache, s3 = asyncio.run(
+        enrich_state(state, cache, observed_at="2026-12-16T15:05:00Z", transport=transport)
+    )
+    assert s3["requests"] == 1

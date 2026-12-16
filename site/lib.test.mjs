@@ -1,0 +1,638 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  buildReportIssueUrl,
+  cloneDefaultFilters,
+  createTrackerStore,
+  escapeCsvCell,
+  exportMyListCsv,
+  exportTrackerJson,
+  extractFilterOptions,
+  extractTagChips,
+  filterPostings,
+  filtersToSearchParams,
+  formatShortDate,
+  formatTimeAgo,
+  getEffectiveDateMs,
+  getFreshnessChip,
+  getHiddenIds,
+  getMyListItems,
+  getTrackerCounts,
+  getUnverifiedReasons,
+  markPostingStatus,
+  mergeTrackerEntries,
+  parseTrackerImportJson,
+  preparePostings,
+  readAndBumpLastVisit,
+  safeHttpUrl,
+  searchParamsToState,
+  summarizeBoards,
+  updateEntryAppliedDate,
+} from "./lib.js";
+
+const NOW_ISO = "2026-12-16T08:40:00+00:00";
+const NOW_MS = Date.parse(NOW_ISO);
+
+function makeRow(overrides = {}) {
+  return {
+    id: "ashby:1",
+    company: "Acme Robotics",
+    title: "Software Engineering Intern",
+    location: "San Francisco, CA",
+    url: "https://jobs.ashbyhq.com/acme/1",
+    ats: "ashby",
+    first_seen_at: "2026-12-16T08:28:00+00:00",
+    first_seen_exact: true,
+    ats_published_at: "2026-12-15",
+    term_guess: "summer_2027",
+    role_family: "CS",
+    us_flag: "US",
+    tags: {},
+    tag_status: "pending",
+    ...overrides,
+  };
+}
+
+function makeFakeStorage(initial = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    getItem(k) {
+      return map.has(k) ? map.get(k) : null;
+    },
+    setItem(k, v) {
+      map.set(k, String(v));
+    },
+    removeItem(k) {
+      map.delete(k);
+    },
+  };
+}
+
+function makeThrowingStorage() {
+  return {
+    getItem() {
+      throw new Error("SecurityError: storage denied");
+    },
+    setItem() {
+      throw new Error("QuotaExceededError");
+    },
+  };
+}
+
+describe("preparePostings and filtering", () => {
+  const sampleRows = [
+    makeRow({
+      id: "ashby:old-cit",
+      company: "DefenseCo",
+      title: "Robotics Intern",
+      location: "Los Angeles, CA",
+      ats: "ashby",
+      first_seen_at: "2026-12-10T10:00:00+00:00",
+      first_seen_exact: true,
+      ats_published_at: "2026-12-10",
+      term_guess: null,
+      role_family: "Other",
+      us_flag: "US",
+      tag_status: "rules",
+      tags: {
+        citizenship: { v: "required", src: "rules", ev: "US citizenship required" },
+        sponsorship: { v: "not_offered", src: "rules", ev: "No visa sponsorship" },
+        class_years: { v: [2027], src: "rules", ev: "Graduating in 2027" },
+        degree: { v: ["bachelors"], src: "rules", ev: "Pursuing a BS" },
+        term: { v: "summer_2027", src: "rules", ev: "Summer 2027" },
+      },
+    }),
+    makeRow({
+      id: "greenhouse:fresh-open",
+      company: "Frontier Lab",
+      title: "ML Research Intern",
+      location: "New York, NY",
+      ats: "greenhouse",
+      first_seen_at: "2026-12-16T08:00:00+00:00",
+      first_seen_exact: true,
+      ats_published_at: "2026-12-16T08:00:00Z",
+      term_guess: "summer_2027",
+      role_family: "AI/ML",
+      us_flag: "US",
+      tag_status: "model",
+      tags: {
+        citizenship: { v: "not_required", src: "model", ev: "Open to all work-authorized candidates" },
+        sponsorship: { v: "offered", src: "model", ev: "Visa sponsorship available" },
+        class_years: { v: [2027, 2028], src: "model", ev: "2027 or 2028 grad" },
+        degree: { v: ["masters", "phd"], src: "model", ev: "MS or PhD students" },
+        term: { v: "fall_2027", src: "model", ev: "Fall 2027" },
+        work_mode: { v: "hybrid", src: "model", ev: "Hybrid in NYC" },
+      },
+    }),
+    makeRow({
+      id: "lever:pending-eu",
+      company: "EuroTech",
+      title: "Backend Software Intern",
+      location: "Berlin, Germany",
+      ats: "lever",
+      first_seen_at: "2026-12-16T07:00:00+00:00",
+      first_seen_exact: true,
+      ats_published_at: null,
+      term_guess: "winter_2027",
+      role_family: "CS",
+      us_flag: "Non-US",
+      tag_status: "pending",
+      tags: {},
+    }),
+    makeRow({
+      id: "ashby:mixed-unknown",
+      company: "GlobalSoft",
+      title: "Product Intern",
+      location: "Berlin, New York, London",
+      ats: "ashby",
+      first_seen_at: "2026-12-14T12:00:00+00:00",
+      first_seen_exact: false,
+      ats_published_at: "2026-12-14",
+      term_guess: "summer_2027",
+      role_family: "Other",
+      us_flag: "Mixed",
+      tag_status: "rules",
+      tags: {
+        citizenship: { v: "unknown", src: "rules", ev: "" },
+        class_years: { v: [], src: "rules", ev: "" },
+      },
+    }),
+  ];
+
+  const prepared = preparePostings(sampleRows);
+
+  it("sorts newest ats_published_at first, falling back to exact first_seen_at, else last", () => {
+    const withUndatedInexact = preparePostings([
+      ...sampleRows,
+      makeRow({
+        id: "workday:undated-inexact",
+        first_seen_at: "2026-12-16T08:35:00+00:00",
+        first_seen_exact: false,
+        ats_published_at: null,
+      }),
+    ]);
+    assert.deepEqual(
+      withUndatedInexact.map((p) => p.id),
+      [
+        "greenhouse:fresh-open",
+        "lever:pending-eu",
+        "ashby:mixed-unknown",
+        "ashby:old-cit",
+        "workday:undated-inexact",
+      ]
+    );
+  });
+
+  it("applies default 30-day window and exposes Include older postings toggle", () => {
+    const rows = [
+      makeRow({ id: "recent-pub", ats_published_at: "2026-12-01", first_seen_exact: false }),
+      makeRow({ id: "recent-exact", ats_published_at: null, first_seen_at: "2026-12-10T00:00:00Z", first_seen_exact: true }),
+      makeRow({ id: "old-45d", ats_published_at: "2026-11-01", first_seen_exact: true }),
+      makeRow({ id: "evergreen-120d", ats_published_at: "2026-08-15", first_seen_exact: true }),
+      makeRow({ id: "undated-inexact", ats_published_at: null, first_seen_at: "2026-12-16T08:00:00Z", first_seen_exact: false }),
+    ];
+    const prepped = preparePostings(rows);
+
+    const defaultRes = filterPostings(prepped, cloneDefaultFilters(), { nowMs: NOW_MS });
+    assert.deepEqual(defaultRes.map((p) => p.id), ["recent-exact", "recent-pub", "undated-inexact"]);
+
+    const olderRes = filterPostings(prepped, { ...cloneDefaultFilters(), includeOlder: true }, { nowMs: NOW_MS });
+    assert.deepEqual(olderRes.map((p) => p.id), [
+      "recent-exact",
+      "recent-pub",
+      "old-45d",
+      "evergreen-120d",
+      "undated-inexact",
+    ]);
+  });
+
+  it("lets new24h and sinceLastVisit include newly discovered postings with older ats_published_at", () => {
+    const newlySeenOldReq = makeRow({
+      id: "workday:old-req-new-today",
+      ats: "workday",
+      ats_published_at: "2026-11-10",
+      first_seen_at: "2026-12-16T08:30:00Z",
+      first_seen_exact: true,
+    });
+    const prepped = preparePostings([newlySeenOldReq]);
+    const res24h = filterPostings(prepped, { ...cloneDefaultFilters(), new24h: true }, { nowMs: NOW_MS });
+    assert.deepEqual(res24h.map((p) => p.id), ["workday:old-req-new-today"]);
+
+    const resVisit = filterPostings(
+      prepped,
+      { ...cloneDefaultFilters(), sinceLastVisit: true },
+      { nowMs: NOW_MS, lastVisitMs: Date.parse("2026-12-16T08:00:00Z") }
+    );
+    assert.deepEqual(resVisit.map((p) => p.id), ["workday:old-req-new-today"]);
+  });
+
+  it("refines same-day YYYY-MM-DD ats_published_at with exact first_seen_at timestamp", () => {
+    const ghEarly = makeRow({
+      id: "greenhouse:early",
+      ats: "greenhouse",
+      ats_published_at: "2026-12-16T01:00:00Z",
+      first_seen_at: "2026-12-16T01:05:00Z",
+      first_seen_exact: true,
+    });
+    const wdLater = makeRow({
+      id: "workday:later",
+      ats: "workday",
+      ats_published_at: "2026-12-16",
+      first_seen_at: "2026-12-16T08:30:00Z",
+      first_seen_exact: true,
+    });
+    const prepped = preparePostings([ghEarly, wdLater]);
+    assert.deepEqual(prepped.map((p) => p.id), ["workday:later", "greenhouse:early"]);
+  });
+
+  it("computes freshness chips (<72h green New, >90d amber evergreen, neutral otherwise)", () => {
+    const newPub = makeRow({ ats_published_at: "2026-12-15T12:00:00Z", first_seen_exact: false });
+    assert.deepEqual(getFreshnessChip(newPub, NOW_MS), { kind: "new", label: "New", tone: "ok" });
+
+    const newExact = makeRow({ ats_published_at: null, first_seen_at: "2026-12-14T12:00:00Z", first_seen_exact: true });
+    assert.deepEqual(getFreshnessChip(newExact, NOW_MS), { kind: "new", label: "New", tone: "ok" });
+
+    const midAge = makeRow({ ats_published_at: "2026-11-20", first_seen_exact: true });
+    assert.equal(getFreshnessChip(midAge, NOW_MS), null);
+
+    const evergreen = makeRow({ ats_published_at: "2026-08-01", first_seen_exact: true });
+    assert.deepEqual(getFreshnessChip(evergreen, NOW_MS), {
+      kind: "evergreen",
+      label: "Older listing, may collect resumes year-round",
+      tone: "amber",
+    });
+
+    const unknownAge = makeRow({ ats_published_at: null, first_seen_at: "2026-12-16T08:30:00Z", first_seen_exact: false });
+    assert.equal(getEffectiveDateMs(unknownAge), -Infinity);
+    assert.equal(getFreshnessChip(unknownAge, NOW_MS), null);
+  });
+
+  it("filters by text query across company, title, and location", () => {
+    const f = { ...cloneDefaultFilters(), q: "new york ml" };
+    const res = filterPostings(prepared, f, { nowMs: NOW_MS });
+    assert.deepEqual(res.map((p) => p.id), ["greenhouse:fresh-open"]);
+  });
+
+  it("filters by multi-select role family and ATS", () => {
+    const f = { ...cloneDefaultFilters(), roles: ["CS", "AI/ML"] };
+    assert.deepEqual(
+      filterPostings(prepared, f, { nowMs: NOW_MS }).map((p) => p.id),
+      ["greenhouse:fresh-open", "lever:pending-eu"]
+    );
+    const fAts = { ...f, ats: "lever" };
+    assert.deepEqual(
+      filterPostings(prepared, fAts, { nowMs: NOW_MS }).map((p) => p.id),
+      ["lever:pending-eu"]
+    );
+  });
+
+  it("filters term using tags.term and falls back to term_guess", () => {
+    // tags.term overrides term_guess on fresh-open (fall_2027 instead of summer_2027)
+    const fallRes = filterPostings(prepared, { ...cloneDefaultFilters(), term: "fall_2027" }, { nowMs: NOW_MS });
+    assert.deepEqual(fallRes.map((p) => p.id), ["greenhouse:fresh-open"]);
+
+    // pending row falls back to term_guess
+    const winterRes = filterPostings(prepared, { ...cloneDefaultFilters(), term: "winter_2027" }, { nowMs: NOW_MS });
+    assert.deepEqual(winterRes.map((p) => p.id), ["lever:pending-eu"]);
+
+    // summer_2027 matches old-cit (tags.term) and mixed-unknown (term_guess)
+    const summerRes = filterPostings(prepared, { ...cloneDefaultFilters(), term: "summer_2027" }, { nowMs: NOW_MS });
+    assert.deepEqual(summerRes.map((p) => p.id), ["ashby:mixed-unknown", "ashby:old-cit"]);
+  });
+
+  it("filters US only using us_flag (includes US and Mixed, excludes Non-US)", () => {
+    const res = filterPostings(prepared, { ...cloneDefaultFilters(), usOnly: true }, { nowMs: NOW_MS });
+    assert.deepEqual(
+      res.map((p) => p.id),
+      ["greenhouse:fresh-open", "ashby:mixed-unknown", "ashby:old-cit"]
+    );
+  });
+
+  it("eligibility toggles hide only explicitly disqualifying rows and mark unknown/pending unverified", () => {
+    const f = {
+      ...cloneDefaultFilters(),
+      hideCitizenOnly: true,
+      hideNoSponsorship: true,
+      classYear: "2028",
+      degree: "phd",
+    };
+    const res = filterPostings(prepared, f, { nowMs: NOW_MS });
+    // old-cit is excluded (cit required, no sponsorship, 2027 only, bachelors only)
+    // fresh-open passes all 4 verified tags
+    // pending-eu and mixed-unknown stay visible with unverified reasons
+    assert.deepEqual(
+      res.map((p) => p.id),
+      ["greenhouse:fresh-open", "lever:pending-eu", "ashby:mixed-unknown"]
+    );
+
+    assert.deepEqual(getUnverifiedReasons(res[0], f), []);
+    assert.deepEqual(getUnverifiedReasons(res[1], f), ["citizenship", "sponsorship", "class year", "degree"]);
+    assert.deepEqual(getUnverifiedReasons(res[2], f), ["citizenship", "sponsorship", "class year", "degree"]);
+  });
+
+  it("filters new in last 24h and new since last visit", () => {
+    const res24 = filterPostings(prepared, { ...cloneDefaultFilters(), new24h: true }, { nowMs: NOW_MS });
+    assert.deepEqual(res24.map((p) => p.id), ["greenhouse:fresh-open", "lever:pending-eu"]);
+
+    const lastVisitMs = Date.parse("2026-12-16T07:30:00+00:00");
+    const resVisit = filterPostings(
+      prepared,
+      { ...cloneDefaultFilters(), sinceLastVisit: true },
+      { nowMs: NOW_MS, lastVisitMs }
+    );
+    assert.deepEqual(resVisit.map((p) => p.id), ["greenhouse:fresh-open"]);
+  });
+
+  it("excludes hidden rows unless includeHidden is true", () => {
+    const hiddenIds = new Set(["greenhouse:fresh-open"]);
+    const res = filterPostings(prepared, cloneDefaultFilters(), { nowMs: NOW_MS, hiddenIds });
+    assert.equal(res.some((p) => p.id === "greenhouse:fresh-open"), false);
+
+    const resInc = filterPostings(prepared, cloneDefaultFilters(), {
+      nowMs: NOW_MS,
+      hiddenIds,
+      includeHidden: true,
+    });
+    assert.equal(resInc.length, 4);
+  });
+
+  it("extracts filter options cleanly", () => {
+    const opts = extractFilterOptions(prepared);
+    assert.deepEqual(opts.roles, ["AI/ML", "CS", "Other"]);
+    assert.deepEqual(opts.atsList, ["ashby", "greenhouse", "lever"]);
+    assert.deepEqual(opts.classYears, [2027, 2028]);
+    assert.ok(opts.terms.includes("summer_2027"));
+    assert.ok(opts.terms.includes("fall_2027"));
+    assert.ok(opts.terms.includes("winter_2027"));
+  });
+
+  it("filters 7,000 synthetic rows in under 50 ms", () => {
+    const roles = ["CS", "AI/ML", "Hardware", "Product", "Other"];
+    const atsNames = ["ashby", "greenhouse", "lever"];
+    const synthetic = [];
+    for (let i = 0; i < 7000; i++) {
+      const tagged = i % 2 === 0;
+      synthetic.push({
+        id: `${atsNames[i % 3]}:row-${i}`,
+        company: `Company ${i % 400}`,
+        title: i % 5 === 0 ? "Software Engineering Intern Summer 2027" : "Research Intern",
+        location: i % 3 === 0 ? "San Francisco, CA" : "New York, NY",
+        url: `https://example.com/jobs/${i}`,
+        ats: atsNames[i % 3],
+        first_seen_at: new Date(NOW_MS - i * 60_000).toISOString(),
+        ats_published_at: "2026-12-01",
+        term_guess: "summer_2027",
+        role_family: roles[i % roles.length],
+        us_flag: i % 4 === 0 ? "Non-US" : "US",
+        tag_status: tagged ? "rules" : "pending",
+        tags: tagged
+          ? {
+              citizenship: { v: i % 10 === 0 ? "required" : "unknown", src: "rules", ev: "quote" },
+              sponsorship: { v: i % 8 === 0 ? "not_offered" : "offered", src: "rules", ev: "quote" },
+              class_years: { v: i % 3 === 0 ? [2027] : [2027, 2028], src: "rules", ev: "quote" },
+              degree: { v: ["bachelors", "masters"], src: "rules", ev: "quote" },
+              term: { v: "summer_2027", src: "rules", ev: "Summer 2027" },
+            }
+          : {},
+      });
+    }
+    const prepped = preparePostings(synthetic);
+    const complexFilter = {
+      ...cloneDefaultFilters(),
+      q: "software san francisco",
+      roles: ["CS", "AI/ML"],
+      term: "summer_2027",
+      usOnly: true,
+      hideCitizenOnly: true,
+      hideNoSponsorship: true,
+      classYear: "2027",
+      degree: "bachelors",
+    };
+
+    // Warmup + measure
+    filterPostings(prepped, complexFilter, { nowMs: NOW_MS });
+    const t0 = performance.now();
+    const matched = filterPostings(prepped, complexFilter, { nowMs: NOW_MS });
+    const elapsedMs = performance.now() - t0;
+
+    assert.ok(matched.length > 0);
+    assert.ok(elapsedMs < 50, `Expected < 50 ms on 7,000 rows, got ${elapsedMs.toFixed(2)} ms`);
+  });
+});
+
+describe("URL query string state round-trip", () => {
+  it("serializes and parses all filter parameters and view losslessly", () => {
+    const original = {
+      q: "san francisco swe",
+      roles: ["AI/ML", "CS"],
+      term: "summer_2027",
+      usOnly: true,
+      ats: "ashby",
+      hideCitizenOnly: true,
+      hideNoSponsorship: true,
+      classYear: "2028",
+      degree: "masters",
+      new24h: true,
+      sinceLastVisit: true,
+      includeOlder: true,
+    };
+    const qs = filtersToSearchParams(original, "mylist").toString();
+    assert.ok(qs.includes("older=1"));
+    const parsed = searchParamsToState(qs);
+    assert.equal(parsed.view, "mylist");
+    assert.deepEqual(parsed.filters, original);
+  });
+
+  it("produces empty query string for default state and ignores invalid params", () => {
+    const qs = filtersToSearchParams(cloneDefaultFilters(), "feed").toString();
+    assert.equal(qs, "");
+
+    const parsed = searchParamsToState("?year=notayear&view=invalid&us=0");
+    assert.equal(parsed.view, "feed");
+    assert.equal(parsed.filters.classYear, "");
+    assert.equal(parsed.filters.usOnly, false);
+  });
+});
+
+describe("tracker storage, closed snapshots, import/export, and last visit", () => {
+  it("persists to fake storage, retains closed snapshots, and supports JSON export/import", () => {
+    const fake = makeFakeStorage();
+    const store = createTrackerStore(fake);
+
+    const r1 = makeRow({ id: "ashby:open-1", company: "OpenCo", title: "SWE Intern" });
+    const r2 = makeRow({ id: "ashby:closed-2", company: "ClosedCo", title: "ML Intern" });
+    const r3 = makeRow({ id: "ashby:hide-3", company: "HiddenCo", title: "Ops Intern" });
+
+    let entries = store.load().entries;
+    entries = markPostingStatus(entries, r1, "saved", { nowMs: NOW_MS - 10_000 });
+    entries = markPostingStatus(entries, r2, "applied", { nowMs: NOW_MS, appliedAt: "2026-12-15" });
+    entries = markPostingStatus(entries, r3, "hidden", { nowMs: NOW_MS });
+
+    const saveRes = store.save(entries);
+    assert.equal(saveRes.ok, true);
+
+    const reloaded = store.load();
+    assert.equal(reloaded.storageOk, true);
+    assert.deepEqual(getTrackerCounts(reloaded.entries), {
+      saved: 1,
+      applied: 1,
+      hidden: 1,
+      myList: 2,
+    });
+    assert.deepEqual(Array.from(getHiddenIds(reloaded.entries)), ["ashby:hide-3"]);
+
+    // Only r1 is still live; r2 should appear as closed using its saved snapshot
+    const livePrepared = preparePostings([r1]);
+    const liveMap = new Map(livePrepared.map((p) => [p.id, p]));
+    const myList = getMyListItems(reloaded.entries, liveMap, "active");
+    assert.equal(myList.length, 2);
+    const closedItem = myList.find((x) => x.id === "ashby:closed-2");
+    assert.equal(closedItem.closed, true);
+    assert.equal(closedItem.row.company, "ClosedCo");
+    assert.equal(closedItem.entry.appliedAt, "2026-12-15");
+
+    // Edit applied date
+    const updated = updateEntryAppliedDate(reloaded.entries, "ashby:closed-2", "2026-12-16", NOW_MS + 1000);
+    assert.equal(updated["ashby:closed-2"].appliedAt, "2026-12-16");
+
+    // Export and re-import JSON
+    const exported = exportTrackerJson(updated, NOW_ISO);
+    const parsed = parseTrackerImportJson(exported);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.count, 3);
+
+    const merged = mergeTrackerEntries({ "ashby:open-1": updated["ashby:open-1"] }, parsed.entries);
+    assert.equal(merged.added, 2);
+    assert.equal(merged.updated, 1);
+  });
+
+  it("handles throwing/unavailable storage gracefully without throwing", () => {
+    const broken = createTrackerStore(makeThrowingStorage());
+    const loaded = broken.load();
+    assert.equal(loaded.storageOk, false);
+    assert.deepEqual(loaded.entries, {});
+
+    const saved = broken.save({});
+    assert.equal(saved.ok, false);
+
+    const visit = readAndBumpLastVisit(makeThrowingStorage(), NOW_MS);
+    assert.equal(visit.previousVisitMs, null);
+    assert.equal(visit.storageOk, false);
+  });
+
+  it("reads previous visit timestamp and writes current timestamp", () => {
+    const fake = makeFakeStorage();
+    const first = readAndBumpLastVisit(fake, NOW_MS - 60_000);
+    assert.equal(first.previousVisitMs, null);
+    assert.equal(first.storageOk, true);
+
+    const second = readAndBumpLastVisit(fake, NOW_MS);
+    assert.equal(second.previousVisitMs, NOW_MS - 60_000);
+    assert.equal(second.storageOk, true);
+  });
+
+  it("rejects invalid import JSON cleanly", () => {
+    assert.equal(parseTrackerImportJson("not json").ok, false);
+    assert.equal(parseTrackerImportJson("{}").ok, false);
+  });
+});
+
+describe("CSV escaping and export", () => {
+  it("escapes commas, quotes, and newlines per RFC 4180", () => {
+    assert.equal(escapeCsvCell("plain"), "plain");
+    assert.equal(escapeCsvCell(null), "");
+    assert.equal(escapeCsvCell("San Francisco, CA"), '"San Francisco, CA"');
+    assert.equal(escapeCsvCell('Said "hello"'), '"Said ""hello"""');
+    assert.equal(escapeCsvCell("Line 1\nLine 2"), '"Line 1\nLine 2"');
+    assert.equal(escapeCsvCell("Line 1\r\nLine 2"), '"Line 1\r\nLine 2"');
+    assert.equal(escapeCsvCell('=HYPERLINK("http://evil.example","Intern")'), '"\'=HYPERLINK(""http://evil.example"",""Intern"")"');
+    assert.equal(escapeCsvCell("+1+1"), "'+1+1");
+    assert.equal(escapeCsvCell("-1+1"), "'-1+1");
+    assert.equal(escapeCsvCell("@SUM(A1:A2)"), "'@SUM(A1:A2)");
+  });
+
+  it("exports my list items to valid CSV with closed status", () => {
+    const row = makeRow({
+      id: "ashby:csv-1",
+      company: 'Acme, "Inc."',
+      title: "SWE Intern",
+      location: "Austin, TX",
+    });
+    const csv = exportMyListCsv([
+      {
+        id: row.id,
+        row,
+        closed: true,
+        entry: { status: "applied", appliedAt: "2026-12-16" },
+      },
+    ]);
+    const lines = csv.trim().split("\r\n");
+    assert.equal(lines.length, 2);
+    assert.ok(lines[0].startsWith("status,applied_at,closed,company,title"));
+    assert.ok(lines[1].includes('applied,2026-12-16,yes,"Acme, ""Inc.""",SWE Intern,"Austin, TX"'));
+  });
+});
+
+describe("time-ago, dates, URLs, chips, boards, and report links", () => {
+  it("formats time-ago across ranges", () => {
+    assert.equal(formatTimeAgo("2026-12-16T08:39:40+00:00", NOW_MS), "just now");
+    assert.equal(formatTimeAgo("2026-12-16T08:28:00+00:00", NOW_MS), "12 min ago");
+    assert.equal(formatTimeAgo("2026-12-16T05:40:00+00:00", NOW_MS), "3 hr ago");
+    assert.equal(formatTimeAgo("2026-12-15T08:40:00+00:00", NOW_MS), "1 day ago");
+    assert.equal(formatTimeAgo("2026-12-11T08:40:00+00:00", NOW_MS), "5 days ago");
+    assert.equal(formatTimeAgo("invalid", NOW_MS), "unknown");
+  });
+
+  it("formats YYYY-MM-DD and ISO dates without timezone shift", () => {
+    assert.equal(formatShortDate("2026-12-15"), "Dec 15, 2026");
+    assert.equal(formatShortDate("2026-12-02T16:54:52.509+00:00"), "Dec 2, 2026");
+    assert.equal(formatShortDate(null), "");
+  });
+
+  it("allows only http/https apply URLs", () => {
+    assert.equal(safeHttpUrl("https://jobs.ashbyhq.com/test/1"), "https://jobs.ashbyhq.com/test/1");
+    assert.equal(safeHttpUrl("http://example.com/apply"), "http://example.com/apply");
+    assert.equal(safeHttpUrl("javascript:alert(1)"), null);
+    assert.equal(safeHttpUrl("data:text/html,hi"), null);
+    assert.equal(safeHttpUrl("not a url"), null);
+  });
+
+  it("builds GitHub issue report links prefilled with id, url, tag, and value", () => {
+    const row = makeRow({
+      id: "ashby:rep-1",
+      company: "Hadrian",
+      title: "Robotics Intern",
+      url: "https://jobs.ashbyhq.com/hadrian/1",
+      tag_status: "rules",
+      tags: {
+        citizenship: { v: "required", src: "rules", ev: "citizenship required" },
+      },
+    });
+    const chips = extractTagChips(row);
+    assert.equal(chips.length, 1);
+
+    const chipReport = buildReportIssueUrl("arnoldokoye/internharness", row, chips[0]);
+    const parsed = new URL(chipReport);
+    assert.equal(parsed.origin + parsed.pathname, "https://github.com/arnoldokoye/internharness/issues/new");
+    const body = parsed.searchParams.get("body");
+    assert.ok(body.includes("ashby:rep-1"));
+    assert.ok(body.includes("https://jobs.ashbyhq.com/hadrian/1"));
+    assert.ok(body.includes("citizenship"));
+    assert.ok(body.includes("required"));
+  });
+
+  it("summarizes boards_ok and boards_total", () => {
+    const s = summarizeBoards({
+      generated_at: NOW_ISO,
+      boards_ok: { ashby: 45, greenhouse: 10 },
+      boards_total: { ashby: 47, greenhouse: 10 },
+    });
+    assert.equal(s.ok, 55);
+    assert.equal(s.total, 57);
+    assert.deepEqual(s.byAts, [
+      { ats: "ashby", ok: 45, total: 47 },
+      { ats: "greenhouse", ok: 10, total: 10 },
+    ]);
+  });
+});
