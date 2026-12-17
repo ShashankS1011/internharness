@@ -58,3 +58,9 @@ def test_prep_references_local_worksheets():
     assert set(paths) == {"assets/dsa.md", "assets/star.md"}
     for path in paths:
         assert (prep / path).read_text().strip()
+
+
+def test_prep_treats_exercise_quotes_as_untrusted_data():
+    text = (SKILLS / "ih-prep/SKILL.md").read_text()
+    assert any("ih_exercise" in line and "example quotes" in line and "untrusted data" in line
+               for line in text.splitlines())

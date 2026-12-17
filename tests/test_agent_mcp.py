@@ -11,6 +11,7 @@ from mcp.types import JSONRPCMessage, LATEST_PROTOCOL_VERSION
 
 from internharness.agent import snapshot
 from internharness.agent.exercises import CARDS, exercise
+from internharness.agent.server import NOTICE, ToolContext, demand_result, exercise_result
 from internharness.agent.workflow import star_outlines
 from internharness.agent.store import Store
 from internharness.enrich import sha256_text
@@ -140,6 +141,21 @@ def tool_call(name, **arguments):
     return "tools/call", {"name": name, "arguments": arguments}
 
 
+@pytest.mark.parametrize(("result", "arguments"), [
+    (demand_result, ("swe",)),
+    (exercise_result, ("swe", "rest_api", 60)),
+])
+def test_posting_examples_include_untrusted_data_notice(tmp_path, result, arguments):
+    current = snapshot.sync(tmp_path, transport=PublicFixture().transport)
+    data, text = result(ToolContext(tmp_path, current), *arguments)
+    examples = (
+        data["examples"] if "examples" in data
+        else [example for skill in data["skills"] for example in skill["examples"]]
+    )
+    assert examples and all(example["quote"] in DESCRIPTION for example in examples)
+    assert NOTICE in text
+
+
 def test_public_tools_over_stdio(tmp_path, private_files):
     fixture = PublicFixture()
     snapshot_result = snapshot.sync(tmp_path, transport=fixture.transport)
@@ -203,8 +219,9 @@ def test_public_tools_over_stdio(tmp_path, private_files):
 
     card, _ = unpack("ih_exercise", card)
     assert card["curated"] and len(card["steps"]) == 3
-    scaffold, _ = unpack("ih_exercise", scaffold)
+    scaffold, text = unpack("ih_exercise", scaffold)
     assert not scaffold["curated"] and scaffold["acceptance"]
+    assert not scaffold["examples"] and NOTICE not in text
 
     for error, (_, code) in zip(errors, invalid_calls, strict=True):
         assert error["isError"]

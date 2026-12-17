@@ -177,6 +177,8 @@ def demand_result(context, family):
     counts = ", ".join(f"{item['skill']} ({item['core']})" for item in top if item["core"])
     if counts:
         text += f" Most common core requirements: {counts}."
+    if any(item["examples"] for item in data["skills"]):
+        text += f" {NOTICE}"
     return data, text
 
 
@@ -209,7 +211,10 @@ def exercise_result(context, family, skill, minutes):
         skills = context.snapshot.index()["families"][family]["skills"]
         examples = next(item["examples"] for item in skills if item["skill"] == skill)
     data = exercise(family, skill, minutes, examples)
-    return data, f"{data['title']} ({minutes} min). Deliverable: {data['deliverable']}"
+    text = f"{data['title']} ({minutes} min). Deliverable: {data['deliverable']}"
+    if data["examples"]:
+        text += f" {NOTICE}"
+    return data, text
 
 
 def state_result(context, sections):
