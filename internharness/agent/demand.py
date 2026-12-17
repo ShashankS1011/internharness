@@ -6,6 +6,10 @@ import re
 from urllib.parse import urlsplit
 
 from ..tags import MAX_DESCRIPTION_CHARS
+from .requirement_scope import (
+    CLAUSE_BOUNDARY, EXAMPLE_INTRO, OPTIONAL_CUE, QUALIFIER, SKILL_NOUN, STRONG_SKILL,
+    classify_mentions, split_modal_clauses, starts_assertion,
+)
 
 # These are the exact v1 labels produced by classifiers.role.
 FAMILIES = {"swe": "CS", "data": "Data", "ai_ml": "AI/ML"}
@@ -107,9 +111,9 @@ ALIASES = {
     "power_bi": r"power\s*bi",
     "spark": r"apache\s+spark|pyspark|(?-i:Spark)(?!\s+(?:program|foundation|initiative|award|team|community|your|a|the)\b)",
     "data_pipelines": r"data\s+pipelines?|data\s+warehous(?:e|es|ing)|data\s+modeling|(?-i:ETL)\b|airflow",
-    "data_visualization": r"data\s+visuali[sz]ations?|visuali[sz]ation\s+tools?|looker|matplotlib|seaborn|plotly|(?-i:BI)\s+tools?",
-    "data_analysis": r"data\s+analy(?:sis|tics)|exploratory\s+data\s+analysis|quantitative\s+analysis|analyze\s+data",
-    "statistics": r"statistics|statistical\s+(?:analysis|modeling|modelling|methods?|inference)",
+    "data_visualization": r"visuali[sz](?:ing|e)\s+data|data\s+visuali[sz]ations?|visuali[sz]ation\s+tools?|looker|matplotlib|seaborn|plotly|(?-i:BI)\s+tools?",
+    "data_analysis": r"data\s+analy(?:sis|tics)|exploratory\s+data\s+analysis|quantitative\s+analysis|analy[sz](?:e|ing)\s+data",
+    "statistics": r"statistics|statistical\s+(?:analysis|modeling|modelling|methods?|inference|fundamentals|concepts)",
     "data_structures_algorithms": r"(?<!scientific\s)data\s+structures?(?:\s+(?:and|&)\s+algorithms?)?|(?<!learning\s)(?<!ml\s)algorithms?(?:\s+(?:and|&)\s+data\s+structures?)?|(?-i:DSA)",
     "machine_learning": r"machine[- ]learning|(?-i:ML)(?=\s+(?:models?|frameworks?|pipelines?|systems?|algorithms?|engineering|engineers?|research|tools?|libraries|workflows?|techniques?|concepts?|fundamentals|experience|skills?|projects?|methods?|background)|[,/)])|(?<=\bAI/)(?-i:ML)",
     "deep_learning": r"deep[- ]learning|neural\s+networks?|(?-i:DL)\s+(?:models?|frameworks?|techniques?|systems?)",
@@ -120,7 +124,7 @@ ALIASES = {
     "huggingface": r"hugging\s*face",
     "operating_systems": r"operating[- ]systems?|(?-i:RTOS)|(?-i:OS)\s+(?:concepts?|fundamentals?|internals?|kernels?|development)",
     "embedded": r"embedded\s+(?:systems?|software|firmware|programming|development|linux|devices?|hardware|communication)|firmware|microcontrollers?|microprocessors?|(?-i:FPGA|ASIC|UART|SPI|I2C)",
-    "networking": r"computer\s+networks?|networking(?:\s+(?:fundamentals?|protocols?|concepts?|skills?|technologies?|architecture|layers?|systems?|experience|knowledge))|network\s+(?:protocols?|engineering|architecture|fundamentals?|layers?|programming)|tcp\s*/?\s*ip|ethernet|wi-?fi|bluetooth|(?-i:DNS|HTTP|HTTPS|BGP|VLAN|VoIP)",
+    "networking": r"computer\s+networks?|computer\s+networking|networking(?:\s+(?:fundamentals?|basics|protocols?|concepts?|skills?|technologies?|architecture|layers?|systems?|experience|knowledge)|(?=\s*[,;)]))|network\s+(?:protocols?|engineering|architecture|fundamentals?|layers?|programming)|tcp\s*/?\s*ip|ethernet|wi-?fi|bluetooth|(?-i:DNS|HTTP|HTTPS|BGP|VLAN|VoIP)",
     "security": r"cyber\s*security|information\s+security|infosec|application\s+security|network\s+security|data\s+security|cryptography|incident\s+response|penetration\s+testing|vulnerability\s+(?:assessment|management|scanning)|security\s+(?:fundamentals?|basics?|engineering|operations?|architecture|protocols?|controls?|principles?|concepts?)",
     "ros": r"robot\s+operating\s+system|(?-i:ROS\s*2?)",
     "distributed_systems": r"distributed\s+systems?(?:\s+design)?|microservices?|kafka|high[- ]performance\s+computing|(?-i:HPC)",
@@ -147,21 +151,19 @@ MUST_HAVES = r"must[- ]haves?"
 CORE_HEADING = re.compile(
     rf"(?:(?:basic|minimum|core|key|required|essential|mandatory|technical|candidate|your|position|job|role|program) )*"
     rf"(?:{SECTION_LIST}|qual requirements)(?: required| for (?:this|the) (?:position|role))?"
-    rf"(?:\s*\((?:{MUST_HAVES}|required|{SECTION_LIST})\))?"
+    rf"(?:\s*\((?:{MUST_HAVES}|required(?: {SECTION_LIST})?|{SECTION_LIST})\))?"
     r"|(?:what|who) we(?:['’]re| are) looking for|who are we looking for"
-    r"|what we (?:look for(?: in (?:a|our ideal) candidate)?|want from you|expect (?:from|of) you)"
+    r"|what we (?:require|look for(?: in (?:a|our ideal) candidate)?|want from you|expect (?:from|of) you)"
     r"|what you(?: will|['’]ll)? (?:bring|need|(?:already )?have)"
     r"(?: (?:to the (?:table|team)|to succeed|to be successful|in this role|to [\w ]+))?"
     r"|what makes you a (?:good|great|strong) fit"
+    rf"|(?:{SECTION_LIST}) (?:we (?:look for|need|require)|you(?: will|['’]ll) need)"
+    r"|you(?: are|['’]re) (?:our person|our ideal candidate|a fit|a match) if"
     r"|you(?:(?: might| would| could)(?: be)?|['’]d be| are|['’]re) a"
     r"(?: good| great| strong)? fit,? if(?: you(?: have)?)?"
     rf"|who you are|about you|your (?:background|profile|(?:present|current) skillset)"
     rf"|track[- ]specific skills|(?:(?:the|our) )?ideal candidates?|you(?: have)?|required|essentials|{MUST_HAVES}"
     r"|experience that matters most", re.I,
-)
-OPTIONAL_CUE = (
-    r"preferred|desirable|nice[- ]to[- ]haves?|helpful(?: to have)?|"
-    r"bonus(?: points)?(?: if you have)?|optional"
 )
 PREFERRED_HEADING = re.compile(
     rf"(?:(?:education and )?(?:{OPTIONAL_CUE}|desired|additional|ideal|pluses|accelerators)\b"
@@ -169,6 +171,8 @@ PREFERRED_HEADING = re.compile(
     r"|advantage(?:s)?(?:\s*[-–—]?\s*(?:experience with the following|skills|qualifications))?"
     r"|(?:it(?: is|['’]s)|(?:it would|it['’]d) be) (?:nice|great|impressive) if(?: you(?: have(?: one or more of these)?)?)?"
     r"|nice if you have|we prefer|bonus points for"
+    r"|(?:useful|helpful|additional|bonus|optional) (?:experience|background|skills)"
+    rf"|other {SECTION_LIST}"
     r"|(?:what sets you apart|how you can stand out|what would make you stand out)"
     r"|experience that(?: is|['’]s) (?:nice|great) to have"
     r"|(?:these skills|it) would be (?:amazing|a plus)|good to have)"
@@ -200,80 +204,6 @@ INLINE_BULLET = re.compile(r"(?<=\S)[ \t]*[•▪◦‣●○∙►・][ \t]*")
 HEADING_SEPARATOR = re.compile(r"[:：]|\s+[—–|]\s+")
 HEADING_MARKS = " \t#*_\u200b\u200e\u200f\ufeff"
 LEADING_DECOR = re.compile(r"^[^\w#]+")
-CLAUSE_BOUNDARY = re.compile(
-    r"(?<!\bfollowing)(?<!\blanguages)(?<!\btools)(?<!\bskills);\s*"
-    r"|(?<!\b[A-Z]\.)(?<!\b[eE]\.g\.)(?<!\b[iI]\.e\.)(?<=[.!?])\s+(?=[A-Z])",
-)
-MODAL_BREAK = re.compile(r"(?:,\s+(?:(?:and|but)\s+)?|\s+(?:and|but)\s+)(?:with\s+)?", re.I)
-QUALIFIER = re.compile(
-    r"^(?:(?:requires?|(?:this|the) (?:role|job|position) requires|we require|"
-    r"(?:you|candidates|applicants) (?:must(?: have)?|(?:should|need to) have)|"
-    r"must (?:have|demonstrate|know|be (?:proficient|familiar|fluent|skilled) (?:in|with|using)))\s+"
-    r"|(?:you (?:have|bring) |have )?(?:an? )?(?:minimum(?: of)?\s+)?"
-    r"(?:[\d+–-]+\s+(?:years?|months?)(?:\s+of)?\s+)?"
-    r"(?:(?:(?:some|prior|hands-on|practical|professional|working|demonstrated|proven|"
-    r"basic|foundational|good|deep|strong|solid|intermediate|advanced|relevant|applied|"
-    r"programming|coding|scripting|technical|analytical) )*"
-    r"(?:experience|knowledge|proficiency|fluency|familiarity|competence|expertise|skills?|exposure|coursework)"
-    r"(?:\s+(?:or\s+(?:coursework|project\s+experience|applied\s+experience|experience|knowledge|working\s+knowledge|familiarity)))?"
-    r"(?:\s+\w+ly)?\s+(?:working\s+|building\s+|using\s+)?"
-    r"(?:with|in|of|to|using|writing|building|developing|programming|training|implementing)\b"
-    r"|(?:demonstrated )?(?:ability|ability and willingness) to\b)"
-    r"|(?:(?:a )?(?:strong|solid|basic|foundational|working|practical|good|deep|advanced) )?"
-    r"(?:understanding|command|background|foundations?|level\s+programming\s+ability) (?:of|in|using)\b"
-    r"|(?:proficient|fluent|familiar|skilled|comfortable|expert) (?:in|with|using)\b"
-    r"|you (?:are familiar with|understand|can write|have already shipped)\b)", re.I,
-)
-STRONG_SKILL = re.compile(
-    r"^(?:you have |have )?(?:a )?(?:strong|solid|basic|foundational|proficient|working|practical|good)\s+", re.I,
-)
-SKILL_NOUN = re.compile(
-    r"^(?:[\w/+-]+ ){0,7}(?:programming|coding|scripting|usage|skills?|knowledge|experience|proficiency|foundations?|background)\b", re.I,
-)
-REQUIRED = re.compile(
-    r"\b(?:(?<!as )required|mandatory|must[- ]have|(?:is|are) a (?:must|requirement))\b", re.I,
-)
-REQUIRED_END = re.compile(
-    r"\b(?:(?<!as )required|mandatory|(?:is|are) a (?:must|requirement))"
-    r"[\s.!?)]*$", re.I,
-)
-PREFERRED = re.compile(
-    rf"\b(?:{OPTIONAL_CUE}|desired|prefer|preferably|preferr?able|or\s+interest\s+in|"
-    r"a (?:big |strong |definite |major )?plus|an? (?:added |distinct )?advantage|may vary by team|may include|or\s+(?:a\s+)?(?:strong\s+)?(?:desire|willingness|eagerness)\s+to\s+learn|interest\s+or\s+experience)\b", re.I,
-)
-NOT_REQUIRED = re.compile(r"\bnot (?:strictly )?(?:required|mandatory|necessary)\b", re.I)
-NO_REQUIREMENT = re.compile(r"^(?:there (?:is|are) )?no\b.*\b(?:required|needed|necessary|mandatory)\b", re.I)
-NEGATED = re.compile(
-    r"\b(?:not\b|(?:do|does)n['’]t\b|without\b|no\s+(?:prior |previous )?"
-    r"(?:experience|knowledge|proficiency|familiarity|programming|coding|"
-    r"requirements?|need|[\w+]+\s+(?:experience|knowledge)))", re.I,
-)
-SOFT_INTEREST = re.compile(
-    r"^(?:(?:an?\s+)?(?:demonstrated\s+|strong\s+|genuine\s+|keen\s+)?(?:interest|curiosity|passion|enthusiasm|desire|willingness)\s+(?:in|for|about|to)\b|"
-    r"(?:eager|excited|willing|passionate)\s+(?:to|about)\b)", re.I,
-)
-DEGREE_ONLY_CLAUSE = re.compile(
-    r"\b(?:pursuing|enrolled\s+in|studying(?:\s*\(or\s+have\s+studied\))?|majoring\s+in|"
-    r"working\s+towards?|continuing\s+college|accredited\s+(?:institution|university|college)|"
-    r"bachelor['’]?s|master['’]?s|ph\.?d\.?|(?:undergraduate|graduate|university|college)\s+degree|engineering\s+school|degree\s+program|"
-    r"stem\s+discipline)\b", re.I,
-)
-EXPLICIT_SKILL_BRIDGE = re.compile(
-    r"\b(?:experience|proficiency|familiarity|knowledge|skills?|coursework|research)\s+(?:in|with|using)\b", re.I,
-)
-DUTY = re.compile(
-    r"^(?:you(?: will|['’]ll| would)\b|we (?:provide|offer|use|work|build)\b|"
-    r"(?:our|the) (?:team|company|internship|program) (?:uses?|offers?|provides?|builds?|works?)\b|"
-    r"(?:our|the)\s+[\w&/-]+\s+(?:team|group|department|org)\s+(?:is|are)\s+responsible\s+for\b|"
-    r"(?:gain|receive|develop|build) (?:hands-on |practical )?(?:experience|skills)\b|"
-    r"(?:an? )?(?:opportunity|chance) to\b|"
-    r"(?:our |the )?(?:team|company) (?:has|have)\b|"
-    r"(?:(?:we|this role|(?:our |the )?(?:interns?|teams?|engineers?)) (?:will |would )?)?"
-    r"(?:build|develop|use|work|design|create|maintain|implement|support|manage|"
-    r"collaborate|contribute|assist|help|learn|gain)s?\b|"
-    r"(?:(?:we|this role|(?:our |the )?(?:interns?|teams?|engineers?)) (?:will |would )?)?write\b|"
-    r"responsible for\b)", re.I,
-)
 NON_SKILL_TESTING = re.compile(r"\b(?:drug|background|screening|medical|substance)\s+(?:tests?|testing)\b", re.I)
 NON_SKILL_NETWORKING = re.compile(
     r"\bnetworking\s+(?:events?|opportunities|sessions?|with\b|skills?\s+to\s+build)\b", re.I,
@@ -322,13 +252,17 @@ TRAILING_CONTEXT = re.compile(
     r"\s*\((?:academic|project|self-taught)[^()]*\))$",
     re.I,
 )
+CHOICE_CLASS = (
+    r"languages?|frameworks?|tools?|packages?|libraries|platforms?|providers?|databases?|"
+    r"technologies|systems?|environments?|interfaces?|protocols?"
+)
 COUNTED_EXAMPLES = re.compile(
-    r"(?:\b(?:at least\s+one|one\s+or\s+more|some\s+of\s+the\s+following|any\s+of\s+the\s+following|one|any|an?)\s+(?!of\b)[\w-]+(?:\s+[\w-]+)*"
-    r"(?:\s*\((?P<parenthetical>[^()]+)\)|(?:\s*,\s*|\s+)(?:such\s+as|like|including)\s+(?P<examples>[^()]+)|[:;]\s*(?P<colon>[^()]+))"
-    r"|\b(?:programming|scripting|query|processing|visualization|analytics|testing|cloud|ml|ai|ai/ml|dl|deep\s+learning|modern|embedded|communication|microsoft\s+office|office)?\s*"
-    r"(?:languages?|frameworks?|tools?|libraries|platforms?|databases?|technologies|systems?|environments?|interfaces?|protocols?)"
-    r"(?:\s*,\s*|\s+)(?:such\s+as|like|including)\s+(?P<plural_examples>[^()]+))"
-    r"\s*[.!?]*$", re.I,
+    r"\b(?P<count>at least\s+one|one\s+or\s+more|some\s+of\s+the\s+following|"
+    r"any\s+of\s+the\s+following|one|any|an?)\s+(?!of\b)[\w-]+(?:\s+[\w-]+)*?"
+    rf"(?:\s*\((?P<parenthetical>[^()]+)\)|(?:\s*,\s*|\s+){EXAMPLE_INTRO}(?P<examples>[^()]+)"
+    r"|[:;]\s*(?P<colon>[^()]+))"
+    rf"|\b(?:{CHOICE_CLASS})(?:\s*,\s*|\s+){EXAMPLE_INTRO}(?P<plural_examples>[^()]+)"
+    rf"|\b(?:{CHOICE_CLASS})\s*\(\s*{EXAMPLE_INTRO}(?P<typed_parenthetical>[^()]+)\)", re.I,
 )
 EXAMPLE_TAIL = re.compile(
     r"(?:,\s*|\s+)(?:etc\.?|or\s+(?:similar|equivalent|comparable|related|other|another)\b.*|and\s+the\s+like)$",
@@ -338,9 +272,9 @@ OPEN_CHOICE_TAIL = re.compile(
     r"^(?:(?:a\s+)?(?:similar|equivalent|comparable|related|other|another)\b.*|etc\.?|the\s+like)$",
     re.I,
 )
-EXAMPLE_INTRO = r"\s*(?:e\.g\.|for example\b|such as\b|like\b|including\b)\s*[:,]?\s*"
 PARENTHETICAL = re.compile(r"\s*\(([^()]+)\)\s*[.!?]*$")
-ILLUSTRATION = re.compile(rf"\s*\({EXAMPLE_INTRO}(?P<examples>[^()]+)\)", re.I)
+TYPED_EXAMPLE = re.compile(rf"\(\s*{EXAMPLE_INTRO}[^()]+\)[.!?]*", re.I)
+EXAMPLE_CONTEXT = re.compile(r"^\s*(?:$|(?:through|gained through|acquired through)\b)", re.I)
 BEFORE_CHOICE = re.compile(r"(?:,\s*(?:and\s+)?|\s+and\s+)$", re.I)
 CHOICE_JOIN = re.compile(r",\s*(?:(?:and|plus|as well as)\s+)?|\s+(?:and|plus|as well as)\s+", re.I)
 EITHER = re.compile(r"\beither\b", re.I)
@@ -461,6 +395,8 @@ def _heading(line: str) -> tuple[str, str, str] | None:
     name = cleaned[:separator.start()] if separator else cleaned
     rest = cleaned[separator.end():] if separator else ""
     name = " ".join(name.strip(HEADING_MARKS).rstrip(".…!?").split())
+    # Employers sometimes print a localized heading alongside its English title.
+    name = re.split(r"\s+(?=[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af])", name, maxsplit=1)[0]
     for pattern, kind in HEADINGS:
         if pattern.fullmatch(name):
             if cleaned.startswith(("**", "__")) and rest.startswith(cleaned[:2]):
@@ -497,29 +433,6 @@ def _line_spans(text: str):
             pending = line
     if pending.strip():
         yield pending.strip()
-
-
-def _split_modal_clauses(clause: str, skills: re.Pattern):
-    """Split independently qualified clauses such as 'SQL required, Python is a plus'."""
-    start = 0
-    for delimiter in MODAL_BREAK.finditer(clause):
-        left = clause[start:delimiter.start()].strip()
-        right = clause[delimiter.end():].strip()
-        if not left or not right:
-            continue
-        left_has_kind = REQUIRED.search(left) or PREFERRED.search(left) or NEGATED.search(left)
-        right_has_kind = REQUIRED.search(right) or PREFERRED.search(right) or NEGATED.search(right)
-        qualifier = QUALIFIER.match(right)
-        contrast = delimiter.group().strip().lower().endswith(("with", "but"))
-        independent = contrast or PREFERRED.match(right) or NO_REQUIREMENT.match(right)
-        different_modes = right_has_kind and (
-            left_has_kind or independent and QUALIFIER.match(left)
-        )
-        if qualifier or (different_modes and skills.search(left) and skills.search(right)):
-            yield left
-            start = delimiter.end()
-    if clause[start:].strip():
-        yield clause[start:].strip()
 
 
 def _split_choice_clause(quote: str, skills: re.Pattern):
@@ -568,51 +481,24 @@ def _split_choice_clause(quote: str, skills: re.Pattern):
         yield quote[after.end():].strip()
 
 
-def _is_degree_only(quote: str) -> bool:
-    if not DEGREE_ONLY_CLAUSE.search(quote):
-        return False
-    return not EXPLICIT_SKILL_BRIDGE.search(quote)
-
-
-def _qualifications(text: str, skills: re.Pattern):
-    heading = scope = ""
+def _qualification_clauses(text: str, skills: re.Pattern):
+    section = heading = ""
     for line in _line_spans(text):
         for item in INLINE_BULLET.split(line):
             item = BULLET.sub("", item.lstrip(" \t\u200b\u200e\u200f\ufeff"), count=1)
-            section = _heading(item)
-            if section is not None:
-                scope, heading, item = section
+            header = _heading(item)
+            if header is not None:
+                section, heading, item = header
                 item = BULLET.sub("", item, count=1)
-            if not item or scope == "other":
+            if not item or section == "other":
                 continue
             intro, newline, _ = item.partition("\n")
             quotes = (item,) if newline and _choice_list_intro(intro) else (
-                quote for rough in CLAUSE_BOUNDARY.split(item) for quote in _split_modal_clauses(rough, skills)
+                quote for rough in CLAUSE_BOUNDARY.split(item) for quote in split_modal_clauses(rough, skills)
             )
             for quote in quotes:
-                preferred = PREFERRED.search(quote)
-                # This concession negates the obligation while preserving the preference.
-                assertion = NOT_REQUIRED.sub("", quote) if preferred else quote
-                if (
-                    NO_REQUIREMENT.match(quote)
-                    or NEGATED.search(assertion)
-                    or DUTY.match(quote)
-                    or SOFT_INTEREST.match(quote)
-                    or _is_degree_only(quote)
-                ):
-                    continue
-                if preferred:
-                    kind = "preferred"
-                elif REQUIRED.search(quote) and (
-                    scope in {"core", "preferred"} or REQUIRED_END.search(quote)
-                ):
-                    kind = "core"
-                elif scope in {"core", "preferred"} or _has_requirement_cue(quote, skills):
-                    kind = scope or "core"
-                else:
-                    continue
                 for evidence in _split_choice_clause(quote, skills):
-                    yield kind, heading, evidence
+                    yield section, heading, quote, evidence
 
 
 def _valid_c(clause: str, match: re.Match) -> bool:
@@ -727,7 +613,7 @@ def _choice_skills(clause: str, skills: re.Pattern, explicit: re.Match | None) -
 
 def _example_skills(examples: str, skills: re.Pattern) -> tuple[str, ...]:
     """Map standalone list members and skip examples outside the shared vocabulary."""
-    body = re.sub(rf"^{EXAMPLE_INTRO}", "", examples, count=1, flags=re.I)
+    body = re.sub(rf"^\s*{EXAMPLE_INTRO}", "", examples, count=1, flags=re.I)
     body = EXAMPLE_TAIL.sub("", body.strip().rstrip(".!?"))
     choices = []
     for part in EXPLICIT_SEPARATOR.split(body):
@@ -737,19 +623,6 @@ def _example_skills(examples: str, skills: re.Pattern) -> tuple[str, ...]:
                 if hit.span() == (0, len(arm)):
                     choices.append(hit.lastgroup)
     return tuple(dict.fromkeys(choices))
-
-
-def _split_illustration(quote: str, skills: re.Pattern):
-    """Preserve named prerequisites alongside an attached illustrative list."""
-    illustration = ILLUSTRATION.search(quote)
-    if illustration and not EXPLICIT_CHOICE.search(quote):
-        prefix = quote[:illustration.start()].rstrip()
-        if _hits(skills, prefix):
-            yield prefix
-            end = illustration.end() if quote[illustration.end():].strip(".!? ") else len(quote)
-            yield quote[illustration.start():end].lstrip()
-            return
-    yield quote
 
 
 def _has_skill_disjunction(clause: str, hits: list[re.Match]) -> bool:
@@ -768,103 +641,97 @@ def _has_skill_disjunction(clause: str, hits: list[re.Match]) -> bool:
     )
 
 
-def _extract(posting: dict, description: dict, family: str) -> tuple[list[dict], list[dict]]:
+EVIDENCE_KINDS = {"required": "core", "optional": "preferred"}
+
+
+def _requirement_groups(clause, hits, explicit, counted, example_name, skills):
+    """Return (members, alternative) groups, or None for an unresolved choice."""
+    if counted and example_name and not explicit:
+        start, end = counted.span(example_name)
+        allowed = {hit.lastgroup for hit in hits if start <= hit.start() < end}
+        choices = tuple(skill for skill in _example_skills(counted[example_name], skills) if skill in allowed)
+        fixed_end = counted.start() if counted["count"] else start
+        fixed = dict.fromkeys(hit.lastgroup for hit in hits if hit.end() <= fixed_end or hit.start() >= end)
+        return [((skill,), False) for skill in fixed if skill not in choices] + [(choices, True)]
+
+    allowed = tuple(dict.fromkeys(hit.lastgroup for hit in hits))
+    if not explicit and not _has_skill_disjunction(clause, hits):
+        return [((skill,), False) for skill in allowed]
+    choice = _choice_skills(clause, skills, explicit)
+    if choice is None:
+        if explicit or OR_BOTH.search(clause):
+            return None
+        return [(allowed, True)]
+    members = tuple(skill for skill in choice if skill in allowed)
+    return [(members, len(choice) > 1 or bool(CHOICE_SEPARATOR.search(clause)))]
+
+
+def _extract(posting: dict, description: dict) -> tuple[list[dict], list[dict]]:
     skills = SHARED_SKILLS
     requirements = []
     review = []
     seen = set()
     url = safe_url(posting["url"])
-    qualifications = (
-        (kind, heading, quote)
-        for kind, heading, qualification in _qualifications(description["text"], skills)
-        for quote in _split_illustration(qualification, skills)
-    )
-    for kind, heading, quote in qualifications:
-        # Keep examples compact and retain whole requirements.
-        if len(quote) > 800:
+    for section, heading, qualification, quote in _qualification_clauses(description["text"], skills):
+        if len(quote) > 800 or not skills.search(quote) and not EXPLICIT_CHOICE.search(quote):
             continue
-        clause = quote
-        hits = _hits(skills, clause)
-        trimmed = TRAILING_CONTEXT.sub("", clause)
+        hits = _hits(skills, quote)
+        trimmed = TRAILING_CONTEXT.sub("", quote)
         counted = COUNTED_EXAMPLES.search(trimmed)
-        examples = (
-            counted["parenthetical"] or counted["examples"] or counted["colon"] or counted["plural_examples"]
-        ) if counted else None
         refinement = PARENTHETICAL.search(trimmed)
-        if not examples:
-            illustration = ILLUSTRATION.search(clause)
-            if illustration:
-                examples = illustration["examples"]
-        if refinement and any(hit.end() == refinement.start() for hit in hits) and not (counted and re.match(r"^(?:at least\s+one|one\s+or\s+more)\b", counted.group(0), re.I)):
-            examples = None
-            if CHOICE_SEPARATOR.search(refinement[1]):
+        clause = quote
+        if (refinement and any(hit.end() == refinement.start() for hit in hits)
+                and not (counted and counted["count"] and counted["count"].lower() in {"at least one", "one or more"})):
+            counted = None
+            if CHOICE_SEPARATOR.search(refinement[1]) and not starts_assertion(refinement[1]):
                 # A choice of variants attached to a named skill qualifies that skill.
                 clause = trimmed[:refinement.start()]
-                hits = _hits(skills, clause)
-        identity = (kind, " ".join(quote.split()).casefold())
+                hits = [hit for hit in hits if hit.end() <= refinement.start()]
         explicit = EXPLICIT_CHOICE.search(clause)
-        if explicit:
-            examples = None
-        if (not hits and not explicit and not examples) or identity in seen:
-            continue
-        seen.add(identity)
-        context = {"heading": heading, "quote": quote, "kind": kind, "description_sha256": description["sha256"]}
-        alternative = bool(examples or explicit or _has_skill_disjunction(clause, hits))
-        if examples:
-            mapped = _example_skills(examples, skills)
-            ex_pos = clause.find(examples)
-            fixed_end = counted.start() if counted else ex_pos
-            fixed_hits = tuple(dict.fromkeys(
-                hit.lastgroup for hit in hits
-                if fixed_end > 0 and hit.end() <= fixed_end
-            ))
-            if fixed_hits and mapped:
-                extra = tuple(s for s in fixed_hits if s not in mapped)
-                groups = tuple((s,) for s in extra) + (mapped,)
-                is_alt = [False] * len(extra) + [True]
-            elif fixed_hits and not mapped:
-                groups = tuple((s,) for s in fixed_hits)
-                is_alt = [False] * len(fixed_hits)
-            else:
-                groups = (mapped,)
-                is_alt = [True]
-        elif alternative:
-            choice = _choice_skills(clause, skills, explicit)
-            if choice is None:
-                # For non-explicit natural prose disjunctions (not "one of..." or "or both"),
-                # keep mapped canonical skills as an alternative group instead of dropping them.
-                if not explicit and not OR_BOTH.search(clause) and hits:
-                    inc = re.search(r",\s*including\s+", clause, re.I)
-                    if inc and any(h.end() <= inc.start() for h in hits) and any(h.start() >= inc.end() for h in hits):
-                        pre = tuple(dict.fromkeys(h.lastgroup for h in hits if h.end() <= inc.start()))
-                        post = tuple(dict.fromkeys(h.lastgroup for h in hits if h.start() >= inc.end() and h.lastgroup not in pre))
-                        groups = tuple((s,) for s in pre) + ((post,) if post else ())
-                        is_alt = [False] * len(pre) + ([True] if post else [])
-                    else:
-                        mapped = tuple(dict.fromkeys(hit.lastgroup for hit in hits))
-                        groups = (mapped,)
-                        is_alt = [True]
-                else:
-                    review.append(context)
-                    continue
-            else:
-                groups = (choice,)
-                is_alt = [len(choice) > 1 or bool(re.search(r"\bor\s+(?:a\s+)?(?:similar|equivalent|comparable|related|other|another)\b", clause, re.I))]
-        else:
-            groups = tuple((skill,) for skill in dict.fromkeys(hit.lastgroup for hit in hits))
-            is_alt = [False] * len(groups)
-        for group, alt_flag in zip(groups, is_alt):
-            if not group:
+        example_name = next(
+            (name for name, value in counted.groupdict().items() if value and name != "count"), None,
+        ) if counted and not explicit else None
+        choice_span = counted.span(example_name) if example_name else None
+        default = {"core": "required", "preferred": "optional"}.get(section, section)
+        qualified = _has_requirement_cue(qualification, skills)
+        labels = classify_mentions(clause, hits, default, qualified, choice_span)
+        for assertion, kind in EVIDENCE_KINDS.items():
+            scoped = [hit for hit, label in labels if label == assertion]
+            if not scoped and not (explicit and not hits and (
+                default == assertion or not default and qualified and assertion == "required"
+            )):
                 continue
-            group_id = f'{posting["id"]}:{len(requirements) + 1}'
-            requirements.extend({
-                **context,
-                "posting_id": posting["id"],
-                "url": url,
-                "skill": skill,
-                "alternative": alt_flag,
-                "group_id": group_id,
-            } for skill in group)
+            identity = (kind, " ".join(quote.split()).casefold())
+            if identity in seen:
+                continue
+            seen.add(identity)
+            context = {"heading": heading, "quote": quote, "kind": kind, "description_sha256": description["sha256"]}
+            groups = _requirement_groups(clause, scoped, explicit, counted, example_name, skills)
+            if groups is None:
+                review.append(context)
+                continue
+            illustration = TYPED_EXAMPLE.search(quote) if example_name == "typed_parenthetical" else None
+            if illustration and not (
+                any(hit.end() <= illustration.start() for hit in scoped)
+                and EXAMPLE_CONTEXT.match(quote[illustration.end():])
+            ):
+                illustration = None
+            for group, alternative in groups:
+                if not group:
+                    continue
+                evidence_quote = quote
+                if illustration:
+                    evidence_quote = illustration[0] if alternative else quote[:illustration.start()].rstrip()
+                group_id = f'{posting["id"]}:{len(requirements) + 1}'
+                requirements.extend({
+                    **context,
+                    "quote": evidence_quote,
+                    "posting_id": posting["id"],
+                    "url": url,
+                    "skill": skill,
+                    "alternative": alternative,
+                    "group_id": group_id,
+                } for skill in group)
 
     core = {entry["skill"] for entry in requirements if entry["kind"] == "core" and not entry["alternative"]}
     # Group alternative entries by group_id so we can skip redundant or duplicate alternative groups.
@@ -950,7 +817,7 @@ def build_index(feed: dict, descriptions: dict) -> dict:
         if state != "analyzed":
             continue
         employers[family][" ".join(posting["company"].split()).casefold()] += 1
-        evidence, manual = _extract(posting, description, family)
+        evidence, manual = _extract(posting, description)
         if manual:
             review[posting_id] = manual
         if evidence:

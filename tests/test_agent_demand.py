@@ -381,3 +381,40 @@ def test_evidenced_skills_uses_existing_vocabulary_and_aliases():
         "Built a C++ parser with unit tests and a scikit-learn classifier.",
         "Completed drug testing compliance training.",
     ]) == {"cpp", "testing", "scikit_learn"}
+
+
+def test_assertion_scope_preserves_neighbors_and_source_quotes():
+    text = (
+        "Qualifications\n"
+        "Experience with Python (SQL is preferred), but Java is not required.\n"
+        "You'll use Tableau and learn Spark. Git is required.\n"
+        "Experience with Docker, such as deployments on Kubernetes, is required.\n"
+        "Familiarity with Linux, preferably with experience in Bash.\n"
+        "You will need TypeScript and you'll work with React.\n"
+        "Knowledge of Power BI rather than Excel, and proficiency in C++."
+    )
+    result = _data_index(text)
+    evidence = result["requirements"]["example"]
+    assert {(row["skill"], row["kind"]) for row in evidence} == {
+        ("python", "core"), ("sql", "preferred"), ("git", "core"),
+        ("docker", "core"), ("linux", "core"), ("bash", "preferred"), ("typescript", "core"),
+        ("power_bi", "core"), ("cpp", "core"),
+    }
+    assert all(row["quote"] in text for row in evidence)
+
+
+def test_assertion_labels_examples_separately_from_required_options():
+    from internharness.agent.demand import SHARED_SKILLS
+    from internharness.agent.requirement_scope import classify_mentions
+
+    clauses = [
+        ("Python experience.", "required", ["required"]),
+        ("Python is an asset.", "required", ["optional"]),
+        ("Python is not needed.", "required", ["negated"]),
+        ("You'll work with Python.", "required", ["duty"]),
+        ("Experience with Python (e.g., pandas).", "required", ["required", "example"]),
+        ("Our preferred lunch is Java coffee.", "other", ["other"]),
+    ]
+    for clause, section, expected in clauses:
+        labels = classify_mentions(clause, list(SHARED_SKILLS.finditer(clause)), section)
+        assert [label for _, label in labels] == expected

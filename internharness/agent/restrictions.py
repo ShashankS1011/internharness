@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 
 from ..tags import DEGREE_VALUES, MAX_EV_CHARS
-from .demand import PREFERRED, detect_non_english_language
+from .demand import detect_non_english_language
+from .requirement_scope import PREFERRED
 
 # --- Canonical academic majors & symmetric relatedness map ---
 

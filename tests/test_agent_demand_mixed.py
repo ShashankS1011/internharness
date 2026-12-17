@@ -85,14 +85,14 @@ def test_generic_technology_examples_do_not_become_core(intro):
     assert all(row["quote"] in text for row in evidence)
 
 
-def test_named_skills_survive_an_illustrative_list():
+def test_named_skills_survive_without_promoting_attached_examples():
     prefix = "Familiarity with SQL and Python"
     illustration = "(e.g., Java, Docker)."
-    text = f"Qualifications\n{prefix} {illustration}"
+    quote = f"{prefix} {illustration}"
+    text = f"Qualifications\n{quote}"
     evidence = _index(text)["requirements"]["example"]
     assert [(row["skill"], row["alternative"], row["quote"]) for row in evidence] == [
-        ("sql", False, prefix), ("python", False, prefix), ("java", True, illustration),
-        ("docker", True, illustration),
+        ("sql", False, quote), ("python", False, quote),
     ]
     assert all(row["quote"] in text for row in evidence)
 
