@@ -52,7 +52,7 @@ def _parser():
     demand = commands.add_parser("demand", help="Print demand counts and evidence from the local snapshot.")
     demand.add_argument("family", choices=("swe", "data", "ai_ml"))
     commands.add_parser("mcp", help="Serve local public and private tools over stdio.")
-    setup = commands.add_parser("setup", help="Generate the project adapter and skill stubs.")
+    setup = commands.add_parser("setup", help="Install the workspace adapter and skills.")
     setup.add_argument("--client", choices=("claude", "codex", "gemini", "antigravity"), required=True)
     intake = commands.add_parser("intake", help="Save a profile and optionally propose exact story claims.")
     intake.add_argument("--family", choices=FAMILIES)

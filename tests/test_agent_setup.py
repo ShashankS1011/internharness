@@ -20,6 +20,7 @@ ADAPTERS = [
     ("antigravity", ".agents/mcp_config.json", ".agents/skills", None, None),
 ]
 SKILLS = ("intake", "plan", "match", "tailor", "prep", "review")
+CANONICAL = Path(__file__).resolve().parents[1] / "internharness/agent/skills"
 
 
 def _config(path: Path, *, collision=False):
@@ -85,14 +86,20 @@ def test_workspace_setup_is_idempotent_and_preserves_local_data(
         assert "[mcp_servers.internharness]" in config_path.read_text()
 
     generated = [config_path, workspace / "AGENTS.md"]
-    assert "untrusted data" in generated[-1].read_text()
+    instructions = generated[-1].read_text()
+    assert len(instructions.splitlines()) <= 15
+    assert instructions.index("ih sync") < instructions.index("/ih-intake")
+    assert "$ih-intake" in instructions
+    assert "untrusted data" in instructions
     if wrapper:
         generated.append(workspace / wrapper)
         assert generated[-1].read_text() == wrapper_text
     for skill in SKILLS:
-        generated.append(workspace / skills / f"ih-{skill}" / "SKILL.md")
-        assert f"name: ih-{skill}\n" in generated[-1].read_text()
-        assert "description: Placeholder" in generated[-1].read_text()
+        source = CANONICAL / f"ih-{skill}"
+        for canonical_file in source.rglob("*.md"):
+            installed = workspace / skills / f"ih-{skill}" / canonical_file.relative_to(source)
+            assert installed.read_bytes() == canonical_file.read_bytes()
+            generated.append(installed)
 
     manifest_path = workspace / MANIFEST
     manifest = json.loads(manifest_path.read_text())
@@ -210,6 +217,28 @@ def test_setup_shared_instruction_collision_preserves_user_text(tmp_path):
     assert stat.S_IMODE(workspace.stat().st_mode) == 0o700
 
 
+def test_setup_replaces_a_tracked_m2_stub(tmp_path):
+    executable = tmp_path / "ih"
+    setup(tmp_path, "codex", executable)
+    relative = ".agents/skills/ih-intake/SKILL.md"
+    path = tmp_path / relative
+    stub = (
+        b"---\nname: ih-intake\ndescription: Placeholder for the InternHarness intake workflow.\n"
+        b"---\n\n# ih-intake\n\nThe intake workflow will be added in a later milestone.\n"
+    )
+    path.write_bytes(stub)
+    manifest_path = tmp_path / MANIFEST
+    manifest = json.loads(manifest_path.read_text())
+    manifest["files"][relative]["sha256"] = hashlib.sha256(stub).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+
+    setup(tmp_path, "codex", executable)
+    canonical = (CANONICAL / "ih-intake/SKILL.md").read_bytes()
+    assert path.read_bytes() == canonical
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest["files"][relative]["sha256"] == hashlib.sha256(canonical).hexdigest()
+
+
 def test_setup_refuses_case_alias_of_home(tmp_path, monkeypatch):
     home = tmp_path / "SyntheticHome"
     home.mkdir()
@@ -316,5 +345,5 @@ def test_generated_adapter_and_first_sync_select_explicit_root(tmp_path, monkeyp
     assert served == [workspace]
     sync = next(line.split(" first with ", 1)[1] for line in message.splitlines() if " first with " in line)
     assert shlex.split(sync) == ["ih", "--root", str(workspace), "sync"]
-    assert message.index(sync) < message.index("Use ih_demand")
+    assert message.index(sync) < message.index("run /ih-intake")
     assert not inherited.exists()
