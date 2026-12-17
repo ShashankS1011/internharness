@@ -4,9 +4,15 @@ import fcntl
 import json
 import os
 import stat
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
+
+DIRECTORY_FLAGS = os.O_DIRECTORY | os.O_NOFOLLOW
+SEARCH_FLAGS = DIRECTORY_FLAGS | getattr(os, "O_SEARCH", getattr(os, "O_PATH", os.O_RDONLY))
+WRITER_LOCK_TIMEOUT = 2.0
+WRITER_LOCK_POLL = 0.025
 
 
 @contextmanager
@@ -14,9 +20,11 @@ def open_directory(parent, parts, *, create=False):
     """Open each directory relative to its pinned parent, without following links."""
     fd = os.dup(parent)
     try:
-        for part in parts:
+        for index, part in enumerate(parts):
+            # Traversal needs search access. The final directory is used for reads and fsync.
+            flags = SEARCH_FLAGS if index < len(parts) - 1 else DIRECTORY_FLAGS | os.O_RDONLY
             try:
-                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                child = os.open(part, flags, dir_fd=fd)
             except FileNotFoundError:
                 if not create:
                     raise
@@ -24,7 +32,7 @@ def open_directory(parent, parts, *, create=False):
                     os.mkdir(part, mode=0o700, dir_fd=fd)
                 except FileExistsError:
                     pass
-                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                child = os.open(part, flags, dir_fd=fd)
             os.close(fd)
             fd = child
         yield fd
@@ -34,9 +42,11 @@ def open_directory(parent, parts, *, create=False):
 
 @contextmanager
 def open_absolute_directory(path: Path, *, create=False):
-    anchor = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY)
+    parts = path.parts[1:]
+    flags = SEARCH_FLAGS if parts else DIRECTORY_FLAGS | os.O_RDONLY
+    anchor = os.open(path.anchor, flags)
     try:
-        with open_directory(anchor, path.parts[1:], create=create) as fd:
+        with open_directory(anchor, parts, create=create) as fd:
             yield fd
     finally:
         os.close(anchor)
@@ -89,10 +99,15 @@ def writer_lock(parent: int, name: str):
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError("Writer lock must be a regular file.")
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise ValueError("LOCK_TIMEOUT: Another InternHarness write is in progress.") from exc
+        deadline = time.monotonic() + WRITER_LOCK_TIMEOUT
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(max(0, min(WRITER_LOCK_POLL, deadline - time.monotonic())))
+                if time.monotonic() >= deadline:
+                    raise ValueError("LOCK_TIMEOUT: Another InternHarness write is in progress.") from None
         yield
     finally:
         os.close(fd)
