@@ -411,3 +411,13 @@ def test_cli_setup_prints_symlink_error_on_stderr(tmp_path, monkeypatch, capsys)
 
     assert main(["--root", str(tmp_path), "setup", "--client", "claude"]) == 1
     assert f"Setup cannot use a symbolic link in {path}." in capsys.readouterr().err
+
+
+def test_codex_setup_and_quickstart_explain_trust_and_save_approvals(tmp_path):
+    reminder = (
+        "Trust the workspace so Codex loads .codex/config.toml. "
+        "Approve the save tools when Codex prompts to save your profile, story, plan, packet, or tracker entry."
+    )
+    assert reminder in setup(tmp_path, "codex", tmp_path / "ih").splitlines()
+    quickstart = CANONICAL.parents[2] / "docs/agent-quickstart.md"
+    assert reminder in quickstart.read_text().replace("`", "").splitlines()

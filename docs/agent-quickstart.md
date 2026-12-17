@@ -23,9 +23,11 @@ I provide these workspace adapters. Each has the status **configuration document
 | Client | Setup command | Start intake in the workspace |
 | --- | --- | --- |
 | Claude Code | `ih --root "$PWD" setup --client claude` | Approve the project MCP server, then use `/ih-intake`. |
-| Codex CLI | `ih --root "$PWD" setup --client codex` | Trust the workspace, then use `$ih-intake` or pick it from `/skills`. |
+| Codex CLI | `ih --root "$PWD" setup --client codex` | Use `$ih-intake` or pick it from `/skills`. |
 | Gemini CLI | `ih --root "$PWD" setup --client gemini` | Trust the workspace and ask to use the `ih-intake` skill. Use Gemini CLI with an account that has supported access. |
 | Antigravity CLI | `ih --root "$PWD" setup --client antigravity` | For personal Google accounts, open Antigravity in the workspace and ask to use the `ih-intake` skill. |
+
+Trust the workspace so Codex loads `.codex/config.toml`. Approve the save tools when Codex prompts to save your profile, story, plan, packet, or tracker entry.
 
 ## Your first session
 

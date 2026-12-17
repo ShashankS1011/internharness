@@ -374,6 +374,11 @@ def setup(root: Path, client: str, executable: Path, *, require_clean: bool = Fa
     ]
     if client == "claude":
         lines.append("Review and approve the project MCP server in Claude Code.")
+    if client == "codex":
+        lines.append(
+            "Trust the workspace so Codex loads .codex/config.toml. "
+            "Approve the save tools when Codex prompts to save your profile, story, plan, packet, or tracker entry."
+        )
     if client == "gemini":
         lines.append(GEMINI_NOTICE)
     return "\n".join(lines)
