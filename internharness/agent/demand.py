@@ -51,15 +51,21 @@ CORE_HEADING = re.compile(
     r"|(?:who you are|about you|your (?:background|profile|qualifications|skills)"
     r"|(?:minimum|required) (?:education|education and experience|education, [\w ,&]+))", re.I,
 )
+OPTIONAL_CUE = (
+    r"preferred|desirable|nice[- ]to[- ]haves?|helpful(?: to have)?|"
+    r"bonus(?: points)?(?: if you have)?|optional"
+)
 PREFERRED_HEADING = re.compile(
-    r"(?:preferred|bonus|desired|additional|desirable|ideal|nice[- ]to[- ]have)\b"
-    r"(?:[\s:]+(?:qualifications?|requirements?|skills?|experience|criteria|to have))?"
-    r"|(?:nice to haves|(?:it would|it['’]d) be (?:nice|great) if(?: you)?)"
-    r"|(?:bonus points(?: if you have)?|what sets you apart)", re.I,
+    rf"(?:(?:{OPTIONAL_CUE}|desired|additional|ideal)\b"
+    r"(?:\s+(?:qualifications?|requirements?|skills?|experience|criteria|to have))?"
+    r"|(?:it would|it['’]d) be (?:nice|great) if(?: you)?|what sets you apart)"
+    r"(?:\s*\((?:optional|not required)\)|,?\s+but not required)?", re.I,
 )
 OTHER_HEADING = re.compile(
     r"(?:[\w ]*\b(?:responsibilities|duties|benefits|perks|compensation|salary|pay range)"
-    r"(?: and [\w ]+)?|what you(?: will|['’]ll) (?:do|learn|gain|get|work on)"
+    r"(?: and [\w ]+)?|what you(?: will|['’]ll) "
+    r"(?:do|be doing|be responsible for|learn|gain|get|work on)"
+    r"|(?:your )?day[- ]to[- ]day|in this role|a day in the life|what to expect"
     r"|what we (?:offer|do)|(?:more )?about (?:us|the role|the (?:company|team|position)|this role)"
     r"|(?:role|job|position) (?:description|overview|summary)|overview|"
     r"[-\w ]+ (?:overview|description)|"
@@ -88,18 +94,21 @@ REQUIRED = re.compile(
     r"\b(?:(?<!as )required|mandatory|must[- ]have|(?:is|are) a (?:must|requirement))\b", re.I,
 )
 PREFERRED = re.compile(
-    r"\b(?:prefer(?:red|ably)?|nice[- ]to[- ]have|bonus(?: points)?|desirable|"
+    rf"\b(?:{OPTIONAL_CUE}|prefer|preferably|"
     r"a (?:big |strong |definite |major )?plus|an? (?:added |distinct )?advantage)\b", re.I,
 )
+NOT_REQUIRED = re.compile(r"\bnot (?:strictly )?(?:required|mandatory|necessary)\b", re.I)
+NO_REQUIREMENT = re.compile(r"^(?:there (?:is|are) )?no\b.*\b(?:required|needed|necessary|mandatory)\b", re.I)
 NEGATED = re.compile(
     r"\b(?:not\b|(?:do|does)n['’]t\b|without\b|no\s+(?:prior |previous )?"
     r"(?:experience|knowledge|proficiency|familiarity|programming|coding|"
     r"requirements?|need|[\w+]+\s+(?:experience|knowledge)))", re.I,
 )
 DUTY = re.compile(
-    r"^(?:you(?: will|['’]ll| would)\b|we (?:use|provide|offer|build|develop|work)\b|"
+    r"^(?:you(?: will|['’]ll| would)\b|we (?:provide|offer)\b|"
+    r"(?:(?:we|this role|(?:our |the )?(?:interns?|teams?|engineers?)) (?:will |would )?)?"
     r"(?:build|develop|use|work|write|design|create|maintain|implement|support|manage|"
-    r"collaborate|contribute|assist|help|learn|gain)\b|responsible for\b)", re.I,
+    r"collaborate|contribute|assist|help|learn|gain)s?\b|responsible for\b)", re.I,
 )
 NON_SKILL_TESTING = re.compile(r"\b(?:drug|background|screening|medical|substance)\s+(?:tests?|testing)\b", re.I)
 R_PREFIX = re.compile(
@@ -113,6 +122,10 @@ R_SUFFIX = re.compile(
 )
 
 CHOICE_SEPARATOR = re.compile(r"\s*[,/]?\s+\b(?:and/or|or)\b\s+", re.I)
+EXPLICIT_CHOICE = re.compile(r"\b(?:at least\s+)?one\s+of\b(?:\s+the\s+following\b)?\s*:?\s*", re.I)
+EXPLICIT_SEPARATOR = re.compile(r"\s*,\s*(?:(?:and/or|or|and)\s+)?|\s+(?:and/or|or|and)\s+", re.I)
+BEFORE_CHOICE = re.compile(r"(?:,\s*(?:and\s+)?|\s+and\s+)$", re.I)
+AFTER_CHOICE = re.compile(r",\s*(?:plus|as well as)\s+", re.I)
 SLASH_CHOICE = re.compile(r"(?<=[\w+])\s*/\s*(?=\w)")
 CHOICE_SUFFIX = re.compile(
     r"^\s*(?:[.!?)]|$|(?:experience|proficiency|knowledge|familiarity|skills?|"
@@ -191,18 +204,30 @@ def _heading(line: str) -> tuple[str, str, str] | None:
             if separator == ":" and line.startswith("**") and rest.startswith("**"):
                 rest = rest[2:]
             return kind, name, rest.strip()
+    if re.match(r"^#{1,6}\s", line):
+        return "", name, rest.strip()
     return None
 
 
+def _choice_list_intro(line: str) -> bool:
+    choice = EXPLICIT_CHOICE.search(line)
+    return choice is not None and not line[choice.end():].strip()
+
+
 def _line_spans(text: str):
-    """Join only clear unbulleted continuations while preserving original quoting."""
+    """Keep wrapped lists and explicit choice blocks in their original wording."""
     pending = ""
     for line in text.splitlines(keepends=True):
         initial = line.strip()
-        continuation = initial and (
+        bullet = BULLET.match(initial)
+        nested = len(line) - len(line.lstrip()) > len(pending) - len(pending.lstrip())
+        choice_arm = bullet and _choice_list_intro(pending.partition("\n")[0]) and (
+            not BULLET.match(pending) or nested
+        )
+        continuation = initial and not bullet and (
             pending.rstrip().endswith((",", " or", " and/or")) or initial.lower().startswith("or ")
-        ) and not BULLET.match(initial) and _heading(initial) is None
-        if continuation:
+        ) and _heading(initial) is None
+        if choice_arm or continuation:
             pending += line
         else:
             if pending.strip():
@@ -223,13 +248,33 @@ def _split_modal_clauses(clause: str, skills: re.Pattern):
         left_has_kind = REQUIRED.search(left) or PREFERRED.search(left) or NEGATED.search(left)
         right_has_kind = REQUIRED.search(right) or PREFERRED.search(right) or NEGATED.search(right)
         qualifier = QUALIFIER.match(right)
-        clear_delimiter = delimiter.group().strip().lower().endswith(("with", "but"))
-        different_modes = right_has_kind and (left_has_kind or clear_delimiter and QUALIFIER.match(left))
+        contrast = delimiter.group().strip().lower().endswith(("with", "but"))
+        independent = contrast or PREFERRED.match(right) or NO_REQUIREMENT.match(right)
+        different_modes = right_has_kind and (
+            left_has_kind or independent and QUALIFIER.match(left)
+        )
         if qualifier or (different_modes and skills.search(left) and skills.search(right)):
             yield left
             start = delimiter.end()
     if clause[start:].strip():
         yield clause[start:].strip()
+
+
+def _split_choice_clause(quote: str):
+    """Keep independent requirements joined outside an explicit list."""
+    choice = EXPLICIT_CHOICE.search(quote)
+    if choice is None:
+        yield quote
+        return
+    before = BEFORE_CHOICE.search(quote[:choice.start()])
+    after = AFTER_CHOICE.search(quote, choice.end())
+    if before:
+        yield quote[:before.start()].rstrip()
+    start = choice.start() if before else 0
+    end = after.start() if after else len(quote)
+    yield quote[start:end].rstrip()
+    if after:
+        yield quote[after.end():].strip()
 
 
 def _qualifications(text: str, skills: re.Pattern):
@@ -242,18 +287,26 @@ def _qualifications(text: str, skills: re.Pattern):
                 scope, heading, item = section
             if not item or scope == "other":
                 continue
-            for rough in CLAUSE_BOUNDARY.split(item):
-                for quote in _split_modal_clauses(rough, skills):
-                    if NEGATED.search(quote) or DUTY.match(quote):
-                        continue
-                    if PREFERRED.search(quote):
-                        yield "preferred", heading, quote
-                    elif scope == "core" or REQUIRED.search(quote) or QUALIFIER.match(quote):
-                        # An explicit prerequisite takes precedence over its section.
-                        kind = "preferred" if scope == "preferred" and not REQUIRED.search(quote) else "core"
-                        yield kind, heading, quote
-                    elif scope == "preferred":
-                        yield "preferred", heading, quote
+            intro, newline, _ = item.partition("\n")
+            quotes = (item,) if newline and _choice_list_intro(intro) else (
+                quote for rough in CLAUSE_BOUNDARY.split(item) for quote in _split_modal_clauses(rough, skills)
+            )
+            for quote in quotes:
+                preferred = PREFERRED.search(quote)
+                # This concession negates the obligation while preserving the preference.
+                assertion = NOT_REQUIRED.sub("", quote) if preferred else quote
+                if NO_REQUIREMENT.match(quote) or NEGATED.search(assertion) or DUTY.match(quote):
+                    continue
+                if preferred:
+                    kind = "preferred"
+                elif REQUIRED.search(quote):
+                    kind = "core"
+                elif scope in {"core", "preferred"} or QUALIFIER.match(quote):
+                    kind = scope or "core"
+                else:
+                    continue
+                for evidence in _split_choice_clause(quote):
+                    yield kind, heading, evidence
 
 
 def _hits(skills: re.Pattern, clause: str) -> list[re.Match]:
@@ -267,13 +320,26 @@ def _hits(skills: re.Pattern, clause: str) -> list[re.Match]:
     ]
 
 
-def _choice_skills(clause: str, skills: re.Pattern) -> tuple[str, ...] | None:
+def _choice_skills(clause: str, skills: re.Pattern, explicit: re.Match | None) -> tuple[str, ...] | None:
     """Return a fully mapped choice or None if an arm is unknown or ambiguous."""
-    arms = CHOICE_SEPARATOR.split(clause)
-    # Slashes between known/unknown tool names are also ambiguous alternatives.
-    if len(arms) == 1:
-        arms = SLASH_CHOICE.split(clause)
-    arms = [arm.strip() for part in arms for arm in part.split(",") if arm.strip()]
+    if explicit:
+        body = clause[explicit.end():]
+        lines = body.splitlines()
+        if lines and all(BULLET.match(line) for line in lines):
+            arms = [BULLET.sub("", line, count=1).strip() for line in lines]
+        else:
+            arms = EXPLICIT_SEPARATOR.split(body)
+            # An "and" inside an arm can denote a combined requirement.
+            joins = [match.group().strip().lower() for match in EXPLICIT_SEPARATOR.finditer(body)]
+            if "and" in joins and (joins[-1] != "and" or any(not join.startswith(",") for join in joins[:-1])):
+                return None
+        if len(arms) == 1:
+            arms = SLASH_CHOICE.split(body)
+    else:
+        arms = CHOICE_SEPARATOR.split(clause)
+        if len(arms) == 1:
+            arms = SLASH_CHOICE.split(clause)
+        arms = [arm.strip() for part in arms for arm in part.split(",") if arm.strip()]
     choices = []
     for index, arm in enumerate(arms):
         hits = _hits(skills, arm)
@@ -281,9 +347,9 @@ def _choice_skills(clause: str, skills: re.Pattern) -> tuple[str, ...] | None:
             return None
         hit = hits[0]
         before, after = arm[:hit.start()], arm[hit.end():]
-        if index and not CHOICE_PREFIX.fullmatch(before):
+        if (index or explicit) and not CHOICE_PREFIX.fullmatch(before):
             return None
-        if index < len(arms) - 1 and after.strip(".)* "):
+        if index < len(arms) - 1 and after.strip(".,;)* "):
             return None
         if index == len(arms) - 1 and not CHOICE_SUFFIX.match(after):
             return None
@@ -303,17 +369,18 @@ def _extract(posting: dict, description: dict, family: str) -> tuple[list[dict],
             continue
         hits = _hits(skills, quote)
         identity = (kind, " ".join(quote.split()).casefold())
-        if not hits or identity in seen:
+        explicit = EXPLICIT_CHOICE.search(quote)
+        if (not hits and not explicit) or identity in seen:
             continue
         seen.add(identity)
         context = {"heading": heading, "quote": quote, "kind": kind, "description_sha256": description["sha256"]}
-        alternative = bool(CHOICE_SEPARATOR.search(quote)) or any(
+        alternative = bool(explicit or CHOICE_SEPARATOR.search(quote)) or any(
             SLASH_CHOICE.match(quote, hit.end())
             or quote[:hit.start()].rstrip().endswith("/")
             for hit in hits
         )
         if alternative:
-            choice = _choice_skills(quote, skills)
+            choice = _choice_skills(quote, skills, explicit)
             if choice is None:
                 review.append(context)
                 continue

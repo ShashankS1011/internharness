@@ -143,6 +143,137 @@ def test_independent_clauses_and_repeated_choices():
     assert skill["alternative"] == 1
 
 
+def _data_index(text):
+    return build_index(
+        {"postings": [posting("example", "Data")]},
+        {"example": description("example", text)},
+    )
+
+
+@pytest.mark.parametrize("quote", [
+    "Experience with SQL is helpful to have.",
+    "Experience with SQL is nice to have (optional).",
+    "Bonus if you have experience with SQL.",
+    "Experience with SQL is preferred (not required).",
+    "Experience with SQL is preferred, but not required.",
+])
+def test_inline_optional_cues_override_core_scope(quote):
+    text = f"Qualifications\n{quote}"
+    result = _data_index(text)
+    evidence = result["requirements"]["example"]
+    assert [(row["skill"], row["kind"], row["quote"]) for row in evidence] == [
+        ("sql", "preferred", quote),
+    ]
+    assert evidence[0]["quote"] in text
+
+
+def test_inline_optional_cue_only_changes_its_own_clause():
+    text = "Qualifications\nExperience with Python and helpful to have SQL."
+    result = _data_index(text)
+    assert [(row["skill"], row["kind"], row["quote"]) for row in result["requirements"]["example"]] == [
+        ("python", "core", "Experience with Python"),
+        ("sql", "preferred", "helpful to have SQL."),
+    ]
+
+
+@pytest.mark.parametrize("heading", [
+    "Helpful to have",
+    "Nice to have (optional)",
+    "Bonus if you have",
+    "Preferred (not required)",
+])
+def test_optional_heading_resets_core_scope(heading):
+    text = f"Minimum Qualifications\n- Excel\n{heading}\n- Experience with SQL."
+    result = _data_index(text)
+    evidence = result["requirements"]["example"]
+    assert [(row["skill"], row["kind"], row["quote"]) for row in evidence] == [
+        ("excel", "core", "Excel"),
+        ("sql", "preferred", "Experience with SQL."),
+    ]
+    assert evidence[1]["heading"] == heading
+    assert all(row["quote"] in text for row in evidence)
+
+
+@pytest.mark.parametrize("negated", ["No SQL required.", "No SQL, Python, or Excel required."])
+def test_no_skill_required_does_not_create_evidence(negated):
+    text = f"Minimum Qualifications\n{negated} Experience with Tableau."
+    result = _data_index(text)
+    assert [(row["skill"], row["kind"], row["quote"]) for row in result["requirements"]["example"]] == [
+        ("tableau", "core", "Experience with Tableau."),
+    ]
+
+
+@pytest.mark.parametrize("heading", ["What You'll Be Doing", "What You Will Be Doing", "Day-to-day"])
+def test_duty_heading_resets_core_scope(heading):
+    text = f"Minimum Qualifications\nSQL\n{heading}\nOur interns build data dashboards with Tableau.\nPython"
+    result = _data_index(text)
+    assert [(row["skill"], row["kind"], row["quote"]) for row in result["requirements"]["example"]] == [
+        ("sql", "core", "SQL"),
+    ]
+
+
+def test_duty_subject_under_qualifications_is_not_a_prerequisite():
+    text = "Minimum Qualifications\nExperience with SQL. Our interns build data dashboards with Tableau."
+    result = _data_index(text)
+    assert [(row["skill"], row["quote"]) for row in result["requirements"]["example"]] == [
+        ("sql", "Experience with SQL."),
+    ]
+
+
+def test_unrecognized_markdown_section_requires_affirmative_qualification():
+    text = "Minimum Qualifications\nSQL\n## Inside the program\nTableau\nExperience with Python."
+    result = _data_index(text)
+    assert [(row["skill"], row["quote"]) for row in result["requirements"]["example"]] == [
+        ("sql", "SQL"),
+        ("python", "Experience with Python."),
+    ]
+
+
+@pytest.mark.parametrize("quote", [
+    "Experience in at least one of Python, SQL, and Excel.",
+    "Experience with one of the following: Python, SQL, or Excel.",
+    "Experience with one of the following:\n  - Python\n  - SQL\n  - Excel",
+])
+def test_explicit_choice_counts_as_one_group(quote):
+    text = f"Qualifications\n{quote}\nProficiency in Tableau."
+    result = _data_index(text)
+    evidence = result["requirements"]["example"]
+    choices = [row for row in evidence if row["alternative"]]
+    assert [row["skill"] for row in choices] == ["python", "sql", "excel"]
+    assert len({row["group_id"] for row in choices}) == 1
+    assert all(row["quote"] == quote and row["quote"] in text for row in choices)
+    assert [(row["skill"], row["kind"], row["quote"]) for row in evidence if not row["alternative"]] == [
+        ("tableau", "core", "Proficiency in Tableau."),
+    ]
+    assert not result["review"]
+
+
+def test_choice_keeps_requirements_before_and_after_the_list():
+    text = "Qualifications\nExperience with Tableau and at least one of Python, SQL, or Excel, plus Power BI."
+    result = _data_index(text)
+    evidence = result["requirements"]["example"]
+    assert [(row["skill"], row["quote"]) for row in evidence if not row["alternative"]] == [
+        ("tableau", "Experience with Tableau"),
+        ("power_bi", "Power BI."),
+    ]
+    assert [row["skill"] for row in evidence if row["alternative"]] == ["python", "sql", "excel"]
+    assert all(row["quote"] in text for row in evidence)
+
+
+@pytest.mark.parametrize("quote", [
+    "Experience in at least one of Python, SQL, and SAS.",
+    "Experience in at least one of SQL and Tableau, or Excel.",
+    "Experience in at least one of SQL or Tableau and Excel.",
+    "Experience with one of the following: SAS or Stata.",
+])
+def test_unmapped_or_ambiguous_explicit_choice_requires_review(quote):
+    text = f"Qualifications\n{quote}"
+    result = _data_index(text)
+    assert not result["requirements"]
+    assert [row["quote"] for row in result["review"]["example"]] == [quote]
+    assert result["review"]["example"][0]["quote"] in text
+
+
 def test_r_needs_language_or_qualification_context():
     text = (
         "Qualifications\n"
