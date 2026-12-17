@@ -123,7 +123,9 @@ def exchange_stdio(root, requests, canaries):
                     frame(line)
                 assert not remaining, "Unexpected additional JSON-RPC frames"
                 stderr.seek(0)
-                assert process.returncode == 0, stderr.read()
+                logs = stderr.read()
+                assert process.returncode == 0, logs
+                assert all(canary not in logs for canary in canaries)
             finally:
                 if process.returncode is None:
                     process.kill()
@@ -267,6 +269,7 @@ def test_private_tools_round_trip_and_confirmation_boundary(tmp_path):
     assert not stories["confirmed"] and len(stories["pending"]) == 2
     assert proposal["structuredContent"]["data"]["status"] == "pending"
     assert match["structuredContent"]["data"]["queue"][0]["covered_core"] == 0
+    assert "Untrusted posting data" in match["content"][0]["text"]
     assert star_outlines(store.read("stories")) == []
     artifact = packet["structuredContent"]["data"]
     assert artifact["cited_claims"] == []
@@ -276,6 +279,40 @@ def test_private_tools_round_trip_and_confirmation_boundary(tmp_path):
     assert retry["structuredContent"]["data"]["deduplicated"]
     assert retry["structuredContent"]["data"]["status"] == "saved"
     assert final_state["structuredContent"]["data"]["tracker_summary"]["event_counts"]["saved"] == 1
+
+
+def test_private_tool_errors_do_not_echo_values_or_paths(tmp_path):
+    snapshot.sync(tmp_path, transport=PublicFixture().transport)
+    store = Store(tmp_path)
+    canary = "PRIVATE_MCP_CANARY"
+    store.update("profile", {})
+    (tmp_path / "profile.json").write_text(json.dumps({"schema_version": 1, "target_family": canary}))
+    store.update("plan", {})
+    plan = tmp_path / "plan.json"
+    invalid_text = json.dumps({"schema_version": 1, "selected_gap": canary + "\ud800"})
+    plan.write_text(invalid_text)
+    store.append_event("event-1", POSTING_ID, "saved")
+    tracker = tmp_path / "tracker.jsonl"
+    tracker.write_text(json.dumps({**json.loads(tracker.read_text()), "status": canary}) + "\n")
+    (tmp_path / "packets").symlink_to(tmp_path, target_is_directory=True)
+    responses = exchange_stdio(tmp_path, [
+        tool_call(canary),
+        tool_call("ih_state_read", sections=["profile"]),
+        tool_call("ih_state_read", sections=["tracker"]),
+        tool_call("ih_plan_write", weekly_targets={"practice": "Review exercises."}),
+        tool_call("ih_packet_build", posting_id=POSTING_ID, claim_ids=[]),
+    ], [canary, str(tmp_path)])
+    expected = [
+        "NOT_FOUND: Unknown tool.",
+        "INVALID_INPUT: Local data does not match the tool output schema.",
+        "INVALID_INPUT: Supply an event ID, posting ID, and valid tracking status.",
+        "INVALID_INPUT: Text must be valid UTF-8.",
+        "LOCAL_IO_ERROR: Could not access local files.",
+    ]
+    for response, message in zip(responses, expected, strict=True):
+        assert response["isError"]
+        assert response["content"][0]["text"] == message
+    assert plan.read_text() == invalid_text
 
 
 @pytest.mark.parametrize("damage", ["redirected", "redirected-unaltered", "tampered", "rehashed"])

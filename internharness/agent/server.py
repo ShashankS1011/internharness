@@ -1,5 +1,7 @@
 """Public and private tools over the local MCP stdio transport."""
 
+import json
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -11,6 +13,7 @@ from mcp.server.stdio import stdio_server
 
 from ..tags import DEGREE_ORDER, TAG_KEYS, TAG_SOURCES, TAG_STATUSES
 from .demand import FAMILIES, VOCABULARIES, safe_url
+from .errors import error_message
 from .exercises import exercise
 from .matching import effective_date, match
 from .snapshot import Snapshot, active_snapshot
@@ -253,7 +256,7 @@ def match_result(context, **arguments):
     return data, (
         f"{len(data['queue'])} postings returned. {data['excluded_count']} hard exclusions in the window. "
         "Scores cover detected core groups in the target vocabulary. Null means insufficient text to score. "
-        "Use ih_role for qualification quotes."
+        f"Use ih_role for qualification quotes. {NOTICE}"
     )
 
 
@@ -395,6 +398,10 @@ def create_server(root: Path, registrations=PUBLIC_TOOLS + PRIVATE_TOOLS):
         name: Draft202012Validator(definition.inputSchema)
         for name, definition in definitions.items()
     }
+    output_validators = {
+        name: Draft202012Validator(definition.outputSchema)
+        for name, definition in definitions.items()
+    }
 
     @server.list_tools()
     async def list_tools():
@@ -402,29 +409,47 @@ def create_server(root: Path, registrations=PUBLIC_TOOLS + PRIVATE_TOOLS):
 
     @server.call_tool(validate_input=False)
     async def call_tool(name, arguments):
-        if name not in tools:
-            raise ToolError("NOT_FOUND", "Unknown tool.")
-        if not validators[name].is_valid(arguments):
-            raise ToolError("INVALID_INPUT", "Arguments do not match the tool input schema.")
-        snapshot = active_snapshot(root)
-        data, summary = tools[name].handler(ToolContext(root, snapshot), **arguments)
-        structured = {
-            "schema_version": 1,
-            "snapshot_sha": snapshot.sha if snapshot else None,
-            "as_of": snapshot.as_of if snapshot else None,
-            "stale": snapshot.stale if snapshot else False,
-            "data": data,
-        }
-        if snapshot:
-            summary += f" Snapshot as of {snapshot.as_of}."
-            if structured["stale"]:
-                summary += " Stale snapshot."
-        return [types.TextContent(type="text", text=summary)], structured
+        try:
+            if name not in tools:
+                raise ToolError("NOT_FOUND", "Unknown tool.")
+            if not validators[name].is_valid(arguments):
+                raise ToolError("INVALID_INPUT", "Arguments do not match the tool input schema.")
+            json.dumps(arguments, ensure_ascii=False).encode()
+            snapshot = active_snapshot(root)
+            data, summary = tools[name].handler(ToolContext(root, snapshot), **arguments)
+            structured = {
+                "schema_version": 1,
+                "snapshot_sha": snapshot.sha if snapshot else None,
+                "as_of": snapshot.as_of if snapshot else None,
+                "stale": snapshot.stale if snapshot else False,
+                "data": data,
+            }
+            if snapshot:
+                summary += f" Snapshot as of {snapshot.as_of}."
+                if structured["stale"]:
+                    summary += " Stale snapshot."
+            # The SDK includes offending values in its validation errors.
+            if not output_validators[name].is_valid(structured):
+                raise ToolError("INVALID_INPUT", "Local data does not match the tool output schema.")
+            json.dumps(structured, ensure_ascii=False).encode()
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=summary)], structuredContent=structured,
+            )
+        except Exception as exc:
+            message = str(exc) if isinstance(exc, ToolError) else error_message(exc)
+            return types.CallToolResult(content=[types.TextContent(type="text", text=message)], isError=True)
 
     return server
 
 
 async def serve(root: Path):
     server = create_server(root)
-    async with stdio_server() as (reader, writer):
-        await server.run(reader, writer, server.create_initialization_options())
+    # The SDK can log raw request values and validation failures.
+    logger = logging.getLogger(Server.__module__)
+    disabled = logger.disabled
+    logger.disabled = True
+    try:
+        async with stdio_server() as (reader, writer):
+            await server.run(reader, writer, server.create_initialization_options())
+    finally:
+        logger.disabled = disabled

@@ -5,6 +5,7 @@ import pytest
 from internharness.agent.demand import build_index
 from internharness.agent.matching import effective_date, match
 from internharness.enrich import sha256_text
+from internharness.tags import MAX_EV_CHARS
 from test_agent_snapshot import posting
 
 
@@ -54,7 +55,9 @@ def test_explicit_conflicts_rank_last(gate, value, key, pass_value, conflict_val
     passing = tagged("z_pass", key, pass_value, "Pass evidence.")
     unknown = row("pending", tags=conflict["tags"])
     text = "Requirements:\nPython experience.\n"
-    snapshot = CachedFixture([unknown, conflict, passing], {"a_conflict": text, "pending": text})
+    snapshot = CachedFixture([unknown, conflict, passing], {
+        "a_conflict": text, "pending": text, "z_pass": "Welcome to our team.",
+    })
     profile = {"target_family": "swe", "eligibility": {gate: value}}
 
     result = match(snapshot, profile, [story("python")])
@@ -104,6 +107,7 @@ def test_unclear_enrollment_mixed_location_and_unknown_applicant():
     ]
     snapshot = CachedFixture(rows, {
         "enrollment": "Qualifications:\nMust be enrolled full time after the internship.",
+        "clear": "Welcome to our team.",
     })
     result = match(snapshot, {"eligibility": {gate: True}}, [], family="swe")
     by_id = {item["posting_id"]: item for item in result["queue"]}
@@ -115,6 +119,57 @@ def test_unclear_enrollment_mixed_location_and_unknown_applicant():
 
     result = match(snapshot, {"eligibility": {gate: None}}, [], family="swe")
     assert all(item["eligibility_status"] == "check_eligibility" for item in result["queue"])
+
+
+def test_enrollment_quote_is_reported_alongside_another_unknown_and_bounded():
+    rows = [
+        tagged("enrollment", "degree", ["bachelors"], "Bachelor's degree."),
+        tagged("overlong_gap", "degree", ["bachelors"], "Bachelor's degree."),
+    ]
+    phrase = f"Required to be currently enrolled {'A' * 112} full-time"
+    snapshot = CachedFixture(rows, {
+        "enrollment": phrase,
+        "overlong_gap": f"Must be enrolled {'A' * 5000} full-time",
+    })
+    profile = {"eligibility": {"degree": "bachelors", "needs_sponsorship": True}}
+
+    first, second = match(snapshot, profile, [], family="swe")["queue"]
+    assert first["posting_id"] == "enrollment"
+    assert first["eligibility_status"] == "check_eligibility"
+    assert [(quote["gate"], quote["outcome"]) for quote in first["eligibility_quotes"]] == [
+        ("needs_sponsorship", "unknown"), ("degree", "passes"), ("enrollment", "unknown"),
+    ]
+    quote = first["eligibility_quotes"][-1]["quote"]
+    assert len(quote) == MAX_EV_CHARS
+    assert phrase.startswith(quote)
+    assert [quote["gate"] for quote in second["eligibility_quotes"]] == ["needs_sponsorship", "degree"]
+
+
+@pytest.mark.parametrize("other_text", ["", "Welcome to our team."])
+def test_missing_description_marks_enrollment_unknown(other_text):
+    rows = [
+        tagged("missing", "degree", ["bachelors"], "Bachelor's degree."),
+        tagged("other", "degree", ["bachelors"], "Bachelor's degree."),
+    ]
+    texts = {"other": other_text} if other_text else {}
+    profile = {"eligibility": {"degree": "bachelors"}}
+    result = match(CachedFixture(rows, texts), profile, [], family="swe")
+    by_id = {item["posting_id"]: item for item in result["queue"]}
+    for posting_id in ("missing",) if other_text else ("missing", "other"):
+        item = by_id[posting_id]
+        assert item["eligibility_status"] == "check_eligibility"
+        assert item["eligibility_quotes"][-1] == {
+            "gate": "enrollment", "outcome": "unknown", "quote": None,
+            "reason": "No description is available to check for additional enrollment conditions.",
+        }
+    if other_text:
+        assert by_id["other"]["eligibility_status"] == "passes_selected_checks"
+
+
+@pytest.mark.parametrize("eligibility", [{"sponsorship": True}, {"class_years": 2027}, [], None])
+def test_invalid_profile_eligibility_fails_even_without_candidate_rows(eligibility):
+    with pytest.raises(ValueError, match="INVALID_INPUT: .*eligibility"):
+        match(CachedFixture([]), {"eligibility": eligibility}, [], family="swe")
 
 
 def test_freshness_known_dates_and_deterministic_ties():

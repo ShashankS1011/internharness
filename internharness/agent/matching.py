@@ -5,16 +5,11 @@ from datetime import datetime, timezone
 from fractions import Fraction
 import re
 
-from ..tags import DEGREE_VALUES
+from ..tags import DEGREE_VALUES, MAX_EV_CHARS
 from .demand import FAMILIES, safe_url
+from .eligibility import GATES, validate_eligibility
 from .snapshot import parse_time
 
-GATES = {
-    "citizenship": "citizenship",
-    "needs_sponsorship": "sponsorship",
-    "class_year": "class_years",
-    "degree": "degree",
-}
 OUTCOME_ORDER = {
     "passes_selected_checks": 0,
     "eligibility_unchecked": 1,
@@ -23,13 +18,13 @@ OUTCOME_ORDER = {
 }
 # Year and degree tags do not cover these narrower enrollment conditions.
 ENROLLMENT_RULE = re.compile(
-    r"\b(?:must|required to|need to)\s+(?:be\s+)?(?:currently\s+)?"
-    r"(?:enrolled\b[^.\n]*\b(?:full[- ]time|part[- ]time|during|through|after|"
+    r"\b(?:must|required to|need to)\s{1,8}(?:be\s{1,8})?(?:currently\s{1,8})?"
+    r"(?:enrolled\b[^.\n]{0,120}\b(?:full[- ]time|part[- ]time|during|through|after|"
     r"fall|summer|spring|winter)|"
-    r"(?:return(?:ing)?\s+to|remain(?:ing)?\s+(?:in|enrolled in))\s+(?:school|"
-    r"(?:a\s+)?(?:college|university|degree program)))\b"
-    r"|\b(?:enrolled|returning to school)\b[^.\n]*\b(?:after|following)\s+"
-    r"(?:the\s+)?(?:internship|program)\b",
+    r"(?:return(?:ing)?\s{1,8}to|remain(?:ing)?\s{1,8}(?:in|enrolled in))\s{1,8}(?:school|"
+    r"(?:a\s{1,8})?(?:college|university|degree program)))\b"
+    r"|\b(?:enrolled|returning to school)\b[^.\n]{0,120}\b(?:after|following)\s{1,8}"
+    r"(?:the\s{1,8})?(?:internship|program)\b",
     re.I,
 )
 
@@ -146,7 +141,7 @@ def match(snapshot, profile, stories, family=None, days=30, limit=10):
 
     skills = demonstrated_skills(stories)
     as_of = parse_time(snapshot.as_of)
-    eligibility = profile.get("eligibility") or {}
+    eligibility = validate_eligibility(profile.get("eligibility", {}))
     requirements = snapshot.index()["requirements"]
     candidates = []
     for row in snapshot.feed()["postings"]:
@@ -189,18 +184,26 @@ def match(snapshot, profile, stories, family=None, days=30, limit=10):
 
 
 def _check_uncovered_enrollment(snapshot, candidates):
-    passing = {
+    selected = {
         item["posting_id"]: item for item, _, _ in candidates
-        if item["eligibility_status"] == "passes_selected_checks"
+        if item["eligibility_status"] in ("passes_selected_checks", "check_eligibility")
     }
-    if not passing:
+    if not selected:
         return
-    for posting_id, description in snapshot.descriptions(passing):
-        item = passing[posting_id]
+    notes = dict.fromkeys(selected)
+    for posting_id, description in snapshot.descriptions(selected):
+        if not description.strip():
+            continue
         match = ENROLLMENT_RULE.search(description)
         if match:
-            item["eligibility_status"] = "check_eligibility"
-            item["eligibility_quotes"].append({
-                "gate": "enrollment", "outcome": "unknown", "quote": match.group(0),
-                "reason": "Check the additional enrollment condition with the employer.",
-            })
+            notes[posting_id] = match.group(0)[:MAX_EV_CHARS].strip()
+        else:
+            del notes[posting_id]
+    for posting_id, quote in notes.items():
+        item = selected[posting_id]
+        item["eligibility_status"] = "check_eligibility"
+        item["eligibility_quotes"].append({
+            "gate": "enrollment", "outcome": "unknown", "quote": quote,
+            "reason": ("Check the additional enrollment condition with the employer." if quote else
+                       "No description is available to check for additional enrollment conditions."),
+        })
