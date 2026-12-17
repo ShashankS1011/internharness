@@ -579,6 +579,7 @@ async def poll_boards(
     transport=None,
     deep_cursors: dict[str, dict[str, int]] | None = None,
     observed_at: datetime | None = None,
+    remaining_poll_seconds=None,
 ):
     if transport is None:
         transport = CookieFreeTransport(
@@ -594,14 +595,32 @@ async def poll_boards(
         trust_env=False,
     ) as client:
         network = Network(client)
-        return await asyncio.gather(
-            *(
-                poll_board(
-                    network,
-                    board,
-                    deep_cursors=cursors_by_board.get(board.key),
-                    observed_at=obs_time,
-                )
-                for board in boards
+        async def poll_one(board):
+            return await poll_board(
+                network, board, deep_cursors=cursors_by_board.get(board.key), observed_at=obs_time,
             )
-        )
+
+        if remaining_poll_seconds is None:
+            return await asyncio.gather(*(poll_one(board) for board in boards))
+
+        # Bound simultaneous board starts so pending boards can be skipped as time runs out.
+        board_slots = asyncio.Semaphore(64)
+
+        async def poll_if_time(board):
+            async with board_slots:
+                if remaining_poll_seconds() > 0:
+                    return await poll_one(board)
+                return None
+
+        timeout = remaining_poll_seconds()
+        if not boards or timeout <= 0:
+            return []
+        tasks = [asyncio.create_task(poll_if_time(board)) for board in boards]
+        try:
+            done, _ = await asyncio.wait(tasks, timeout=timeout)
+            return [result for task in tasks if task in done and (result := task.result()) is not None]
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)

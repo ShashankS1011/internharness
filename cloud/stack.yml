@@ -98,7 +98,7 @@ Resources:
       Architectures: [arm64]
       Handler: cloud.worker.handler
       MemorySize: 512
-      Timeout: 300
+      Timeout: 600
       Code:
         S3Bucket: !Ref ShardBucket
         S3Key: !Ref PackageKey
@@ -157,7 +157,7 @@ Resources:
       Architectures: [arm64]
       Handler: cloud.coordinator.handler
       MemorySize: 256
-      Timeout: 600
+      Timeout: 900
       Code:
         S3Bucket: !Ref ShardBucket
         S3Key: !Ref PackageKey

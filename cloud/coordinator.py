@@ -1,10 +1,11 @@
 """Fan out Workday polling and dispatch the GitHub workflow with fresh shard URLs."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing
 import json
 import logging
 import os
+import re
 from uuid import uuid4
 
 import boto3
@@ -12,8 +13,9 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 import httpx
 
-DISPATCH_URL = "https://api.github.com/repos/arnoldokoye/internharness/actions/workflows/poll.yml/dispatches"
+WORKFLOW_URL = "https://api.github.com/repos/arnoldokoye/internharness/actions/workflows/poll.yml"
 SHARD_COUNT = 8
+DISPATCH_RESERVE_MS = 45_000
 LOG = logging.getLogger(__name__)
 
 
@@ -37,21 +39,28 @@ def invoke_worker(client, worker, bucket, run_id, shard):
     return None
 
 
-def workday_urls():
+def workday_urls(context):
     worker = os.environ["WORKER_FUNCTION_NAME"]
     bucket = os.environ["SHARD_BUCKET"]
     run_id = uuid4().hex
     client = boto3.client(
-        "lambda", config=Config(read_timeout=330, retries={"total_max_attempts": 1})
+        "lambda", config=Config(connect_timeout=5, read_timeout=630, retries={"total_max_attempts": 1})
     )
-    with ThreadPoolExecutor(max_workers=SHARD_COUNT) as pool:
+    pool = ThreadPoolExecutor(max_workers=SHARD_COUNT)
+    try:
         tasks = [pool.submit(invoke_worker, client, worker, bucket, run_id, shard)
                  for shard in range(SHARD_COUNT)]
-        keys = [key for task in tasks if (key := task.result())]
+        timeout = max(0, (context.get_remaining_time_in_millis() - DISPATCH_RESERVE_MS) / 1000)
+        done, pending = wait(tasks, timeout=timeout)
+        if pending:
+            LOG.warning("Workday dispatch deadline reached with %d pending shards", len(pending))
+        keys = [key for task in tasks if task in done and (key := task.result())]
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     if not keys:
         return []
 
-    s3 = boto3.client("s3", config=Config(signature_version="s3v4"))
+    s3 = boto3.client("s3", config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}))
     urls = []
     for key in keys:
         try:
@@ -63,33 +72,69 @@ def workday_urls():
     return urls
 
 
+def github_request(request, endpoint, token, operation, **kwargs):
+    try:
+        response = request(
+            f"{WORKFLOW_URL}/{endpoint}",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2026-03-10",
+            },
+            timeout=20,
+            **kwargs,
+        )
+    except Exception:
+        # HTTP client errors can include the Authorization header.
+        raise RuntimeError(f"GitHub workflow {operation} transport failed") from None
+    if not response.is_success:
+        raise RuntimeError(f"GitHub workflow {operation} failed with HTTP {response.status_code}")
+    return response
+
+
+def fast_poll_pending(token):
+    for status in ("queued", "in_progress"):
+        response = github_request(
+            httpx.get, "runs", token, "run lookup", params={"status": status, "per_page": 1},
+        )
+        try:
+            runs = response.json()["workflow_runs"]
+            if not isinstance(runs, list):
+                raise TypeError("expected a run list")
+        except (ValueError, KeyError, TypeError):
+            raise RuntimeError("GitHub workflow run lookup returned invalid data") from None
+        if runs:
+            return True
+    return False
+
+
 def dispatch(token, urls):
     payload = {"ref": os.environ.get("GITHUB_REF", "main")}
     if urls:
         payload["inputs"] = {"workday_urls": json.dumps(urls, separators=(",", ":"))}
-    response = httpx.post(
-        DISPATCH_URL,
-        json=payload,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2026-03-10",
-        },
-        timeout=20,
-    )
-    if not response.is_success:
-        raise RuntimeError(f"GitHub workflow dispatch failed with HTTP {response.status_code}")
+    github_request(httpx.post, "dispatches", token, "dispatch", json=payload)
 
 
-def handler(event, _context):
+def handler(event, context):
     with_workday = event["workday"]
     if type(with_workday) is not bool:
         raise ValueError("workday must be a boolean")
     token = boto3.client("ssm").get_parameter(
         Name=os.environ.get("GITHUB_TOKEN_PARAMETER", "/internharness/github_token"),
         WithDecryption=True,
-    )["Parameter"]["Value"]
-    urls = workday_urls() if with_workday else []
+    )["Parameter"]["Value"].strip()
+    if not re.fullmatch(r"(?:github_pat_|ghp_)[!-~]+", token):
+        raise ValueError("Invalid GitHub token")
+    if not with_workday and fast_poll_pending(token):
+        summary = "Skipped fast dispatch because poll.yml is queued or in progress"
+        print(summary)
+        return summary
+    urls = workday_urls(context) if with_workday else []
+    if with_workday:
+        if urls:
+            print(f"Workday tick produced {len(urls)} successful shards")
+        else:
+            LOG.error("Workday tick produced 0 successful shards")
     dispatch(token, urls)
     summary = f"Dispatched poll.yml with {len(urls)} Workday shards"
     print(summary)
