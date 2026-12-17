@@ -141,11 +141,12 @@ def test_workflow_yaml_contains_enrich_cache_concurrency_and_pinned_actions():
     raw = wf_path.read_text(encoding="utf-8")
     assert "group: internharness-poll" in raw
     assert "cancel-in-progress: false" in raw
-    assert raw.index("Merge all nine shards") < raw.index("Enrich descriptions and apply rule tags") < raw.index("Commit data branch")
+    assert raw.index("Merge current shards") < raw.index("Enrich descriptions and apply rule tags") < raw.index("Commit data branch")
     assert "python -m internharness enrich --state data/state.json --cache data/state/descriptions.jsonl.gz" in raw
     assert "data/seed_history.json" in raw
     assert "--seed-history" in raw
-    assert "--state state.json" in raw
+    assert "python -m cloud.download_shards" in raw
+    assert "--skip-workday" in raw
     assert "state/descriptions.jsonl.gz" in raw
 
     try:
@@ -159,10 +160,11 @@ def test_workflow_yaml_contains_enrich_cache_concurrency_and_pinned_actions():
 
     merge_steps = wf["jobs"]["merge"]["steps"]
     names = [step.get("name", "") for step in merge_steps]
-    merge_idx = names.index("Merge all nine shards")
+    download_idx = names.index("Download Workday shards")
+    merge_idx = names.index("Merge current shards")
     enrich_idx = names.index("Enrich descriptions and apply rule tags")
-    commit_idx = names.index("Commit data branch")
-    assert merge_idx < enrich_idx < commit_idx
+    commit_idx = names.index("Commit data branch with conflict retry")
+    assert download_idx < merge_idx < enrich_idx < commit_idx
 
     enrich_run = merge_steps[enrich_idx]["run"]
     assert "python -m internharness enrich" in enrich_run
@@ -170,7 +172,8 @@ def test_workflow_yaml_contains_enrich_cache_concurrency_and_pinned_actions():
 
     commit_run = merge_steps[commit_idx]["run"]
     assert "state/descriptions.jsonl.gz" in commit_run
-    assert merge_steps[-2].get("with", {}).get("path") == "site"
+    assert merge_steps[-1]["uses"].startswith("actions/upload-pages-artifact@")
+    assert merge_steps[-1]["with"]["path"] == "site"
 
     for job in wf["jobs"].values():
         for step in job["steps"]:
