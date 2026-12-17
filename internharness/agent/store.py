@@ -11,6 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
+from .demand import evidenced_skills
 from .eligibility import validate_eligibility
 from .local import (
     canonical_root, json_bytes, open_absolute_directory, open_directory, read_regular, replace_regular, writer_lock,
@@ -269,7 +270,8 @@ class Store:
             "story_id": story_id, "status": "pending", "source_locator": source_locator,
             "title": title, "context": context, "action": action, "result": result,
             "claims": [{"claim_id": uuid4().hex, "text": text} for text in proposed_claims],
-            "skill_ids": skill_ids, "level": level, "confirmed_at": None,
+            "skill_ids": list(skill_ids) or sorted(evidenced_skills(proposed_claims)),
+            "level": level, "confirmed_at": None,
         }
 
     def _prepare_propose(self, directory, story):

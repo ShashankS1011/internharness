@@ -252,3 +252,16 @@ def test_save_profile_and_propose_is_atomic_and_stays_pending(tmp_path):
     with pytest.raises(ValueError, match="UNSUPPORTED_SCHEMA"):
         private.save_profile_and_propose({"weekly_hours": 10}, story_args)
     assert private.read("profile") == before_profile
+
+
+def test_propose_without_skill_ids_tags_skills_named_in_claims(tmp_path):
+    store = Store(tmp_path)
+    store.propose(
+        "student intake excerpt", "City bike dashboard", "Spring 2026 stats class",
+        "Cleaned data and built a dashboard", None,
+        ["I cleaned a city bike dataset in pandas and built a Tableau dashboard for my stats class."],
+        [], "demonstrated",
+    )
+    story = store.read("stories")["stories"][-1]
+    assert story["skill_ids"] == ["pandas", "tableau"]
+    assert story["status"] == "pending" and story["confirmed_at"] is None
