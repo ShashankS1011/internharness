@@ -4,13 +4,10 @@ import csv
 import hashlib
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from importlib.resources import files
 from pathlib import Path
 
 ATS = ("greenhouse", "lever", "ashby", "smartrecruiters", "workable", "workday")
-WORKDAY_ROTATION_GROUPS = 4
-WORKDAY_ROTATION_SLOT_MINUTES = 10
 BOARD_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 WORKDAY_TENANT = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
 WORKDAY_CLUSTER = re.compile(r"wd[0-9]+")
@@ -156,56 +153,12 @@ def shard_index(board: Board, total: int) -> int:
     return int.from_bytes(hashlib.sha256(identity.encode()).digest(), "big") % total
 
 
-def rotation_group(board: Board, groups: int = WORKDAY_ROTATION_GROUPS) -> int:
-    """Assign a stable rotation group independent of shard_index."""
-    if groups < 1:
-        raise ValueError("rotation group count must be positive")
-    identity = board.token.lower() if board.ats == "workday" else board.key
-    digest = hashlib.sha256(f"rotation:{identity}".encode()).digest()
-    return int.from_bytes(digest, "big") % groups
-
-
-def rotation_slot(
-    observed_at: datetime | None = None,
-    *,
-    groups: int = WORKDAY_ROTATION_GROUPS,
-    slot_minutes: int = WORKDAY_ROTATION_SLOT_MINUTES,
-) -> int:
-    """Map a UTC timestamp to its zero-based rotation group."""
-    if groups < 1:
-        raise ValueError("rotation group count must be positive")
-    if slot_minutes < 1:
-        raise ValueError("slot_minutes must be positive")
-    ts = observed_at if observed_at is not None else datetime.now(timezone.utc)
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
-    return (int(ts.timestamp()) // (slot_minutes * 60)) % groups
-
-
 def select_boards(
-    boards: list[Board],
-    *,
-    providers: list[str] | None = None,
-    shard: int = 0,
-    total: int = 1,
-    rotation: int | None = None,
-    rotation_groups: int = WORKDAY_ROTATION_GROUPS,
+    boards: list[Board], *, providers: list[str] | None = None, shard: int = 0, total: int = 1
 ) -> list[Board]:
     if not 0 <= shard < total:
         raise ValueError("shards are zero-based and require 0 <= --shard < --of")
-    if rotation is not None:
-        if rotation_groups < 1:
-            raise ValueError("rotation group count must be positive")
-        if not 0 <= rotation < rotation_groups:
-            raise ValueError("rotation must satisfy 0 <= --rotation < --rotation-groups")
-    selected = []
-    for board in boards:
-        if providers is not None and board.ats not in providers:
-            continue
-        if shard_index(board, total) != shard:
-            continue
-        if rotation is not None and board.ats == "workday":
-            if rotation_group(board, rotation_groups) != rotation:
-                continue
-        selected.append(board)
-    return selected
+    return [
+        board for board in boards
+        if (providers is None or board.ats in providers) and shard_index(board, total) == shard
+    ]

@@ -6,19 +6,13 @@ from pathlib import Path
 import httpx
 import pytest
 
-import internharness.poll as poll_mod
 from internharness.poll import (
     MAX_RETRY_WAIT,
-    RETRIES,
-    WORKDAY_429_BACKOFF_BASE,
-    WORKDAY_429_RETRIES,
-    WORKDAY_CLUSTER_CONCURRENCY,
     WORKDAY_DEEP_PAGES_PER_RUN,
     WORKDAY_MAX_PAGES,
     detect_workday_intern_facets,
     parse_workday_posted_on,
     poll_boards,
-    retry_delay,
 )
 from internharness.registry import Board
 from internharness.state import apply_poll, empty_state, extract_deep_cursors
@@ -441,148 +435,3 @@ def test_workday_deep_sweep_enforces_concurrency_one_and_preserves_first_pages_o
     # Kept first 100 rows + deep pages 100 and 120 (40 rows), stopped cleanly at 140 and saved cursor=140.
     assert len(result["postings"]) == 140
     assert result["deep_cursors"] == {"intern": 140}
-
-
-def test_workday_cluster_cooldown_after_429_delays_other_tenants_on_same_cluster(monkeypatch):
-    monkeypatch.setattr(poll_mod, "WORKDAY_CLUSTER_MIN_GAP", 0.01)
-    alpha = Board("Alpha", "workday", "alpha", "wd5", "External")
-    beta = Board("Beta", "workday", "beta", "wd5", "External")
-    gamma = Board("Gamma", "workday", "gamma", "wd1", "External")
-
-    events = []
-    alpha_429_sent = False
-
-    def handler(request):
-        nonlocal alpha_429_sent
-        loop_t = asyncio.get_running_loop().time()
-        host = request.url.host
-        events.append((host, loop_t))
-        if host.startswith("alpha.") and not alpha_429_sent:
-            alpha_429_sent = True
-            return httpx.Response(429, headers={"Retry-After": "0.25"})
-        return httpx.Response(200, json={"total": 0, "jobPostings": []})
-
-    results = run_poll([alpha, beta, gamma], handler)
-    assert all(r["ok"] for r in results)
-
-    alpha_first = next(t for h, t in events if h.startswith("alpha."))
-    beta_first = next(t for h, t in events if h.startswith("beta."))
-    gamma_first = next(t for h, t in events if h.startswith("gamma."))
-    # Beta on wd5 must wait for alpha's 0.25s cluster cooldown; gamma on wd1 is unaffected.
-    assert beta_first - alpha_first >= 0.20
-    assert gamma_first - alpha_first < 0.15
-
-    # Long Retry-After on alpha.wd5 must defer beta.wd5 immediately without sending any request to beta.
-    long_header = {"Retry-After": str(MAX_RETRY_WAIT + 60)}
-    deferred_results = run_poll([alpha, beta], lambda _: httpx.Response(429, headers=long_header))
-    assert not any(r["ok"] for r in deferred_results)
-    assert deferred_results[0]["statuses"] == [429]
-    assert deferred_results[1]["statuses"] == []
-    assert "deferred" in deferred_results[1]["error"]
-
-
-def test_workday_cluster_min_gap_and_concurrency_limit(monkeypatch):
-    monkeypatch.setattr(poll_mod, "WORKDAY_CLUSTER_MIN_GAP", 0.05)
-    alpha = Board("Alpha", "workday", "alpha", "wd5", "External")
-    beta = Board("Beta", "workday", "beta", "wd5", "External")
-
-    active = 0
-    peak = 0
-    starts = []
-
-    async def handler(_):
-        nonlocal active, peak
-        starts.append(asyncio.get_running_loop().time())
-        active += 1
-        peak = max(peak, active)
-        await asyncio.sleep(0.01)
-        active -= 1
-        return httpx.Response(200, json={"total": 0, "jobPostings": []})
-
-    results = run_poll([alpha, beta], handler)
-    assert all(r["ok"] for r in results)
-    assert peak <= WORKDAY_CLUSTER_CONCURRENCY
-    assert len(starts) == 4
-    for prev, nxt in zip(starts, starts[1:]):
-        assert nxt - prev >= 0.04
-
-
-def test_workday_429_retry_count_and_non_workday_unchanged(monkeypatch):
-    monkeypatch.setattr(poll_mod, "WORKDAY_CLUSTER_MIN_GAP", 0.0)
-    wd_board = Board("Alpha", "workday", "alpha", "wd5", "External")
-    gh_board = Board("Acme", "greenhouse", "acme")
-
-    # Workday 429 exhausts after WORKDAY_429_RETRIES (4 retries = 5 attempts).
-    r_exhaust, = run_poll([wd_board], lambda _: httpx.Response(429, headers={"Retry-After": "0"}))
-    assert not r_exhaust["ok"]
-    assert r_exhaust["statuses"] == [429] * (WORKDAY_429_RETRIES + 1)
-    assert len(r_exhaust["statuses"]) == 5
-    assert "retry budget exhausted" in r_exhaust["error"]
-
-    # Workday 429 succeeds on the 4th retry (5th attempt).
-    wd_codes = iter([429, 429, 429, 429, 200, 200])
-    r_recover, = run_poll(
-        [wd_board],
-        lambda _: httpx.Response(next(wd_codes), headers={"Retry-After": "0"}, json={"total": 0, "jobPostings": []}),
-    )
-    assert r_recover["ok"]
-    assert r_recover["statuses"] == [429, 429, 429, 429, 200, 200]
-
-    # Workday 503 still uses RETRIES (2 retries = 3 attempts).
-    r_503, = run_poll([wd_board], lambda _: httpx.Response(503, headers={"Retry-After": "0"}))
-    assert not r_503["ok"]
-    assert r_503["statuses"] == [503] * (RETRIES + 1)
-
-    # Non-Workday 429 still uses RETRIES (2 retries = 3 attempts).
-    r_gh, = run_poll([gh_board], lambda _: httpx.Response(429, headers={"Retry-After": "0"}))
-    assert not r_gh["ok"]
-    assert r_gh["statuses"] == [429] * (RETRIES + 1)
-
-    # Exponential backoff without Retry-After starts around WORKDAY_429_BACKOFF_BASE and caps at MAX_RETRY_WAIT.
-    d0 = retry_delay(None, 0, base=WORKDAY_429_BACKOFF_BASE, cap=MAX_RETRY_WAIT)
-    d1 = retry_delay(None, 1, base=WORKDAY_429_BACKOFF_BASE, cap=MAX_RETRY_WAIT)
-    d_cap = retry_delay(None, 10, base=WORKDAY_429_BACKOFF_BASE, cap=MAX_RETRY_WAIT)
-    assert WORKDAY_429_BACKOFF_BASE <= d0 <= WORKDAY_429_BACKOFF_BASE + 1.0
-    assert WORKDAY_429_BACKOFF_BASE * 2 <= d1 <= WORKDAY_429_BACKOFF_BASE * 2 + 1.0
-    assert d_cap == MAX_RETRY_WAIT
-
-
-def test_time_budget_stops_new_requests_and_fails_board_cleanly():
-    import asyncio
-
-    import httpx
-
-    from internharness import poll as poll_module
-
-    calls = []
-
-    def handler(request):
-        calls.append(request.url)
-        return httpx.Response(429, headers={"Retry-After": "5"})
-
-    async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            network = poll_module.Network(client, workday_min_gap=0, time_budget=0.2)
-            statuses = []
-            loop = asyncio.get_running_loop()
-            start = loop.time()
-            try:
-                await network.request("GET", "https://acme.wd5.myworkdayjobs.com/x", None, statuses)
-            except poll_module.PollError as error:
-                return str(error), loop.time() - start, statuses
-            raise AssertionError("expected PollError")
-
-    message, elapsed, statuses = asyncio.run(run())
-    assert "time budget exhausted" in message
-    assert elapsed < 1.0
-    assert statuses == [429]
-    assert len(calls) == 1
-
-
-def test_no_time_budget_keeps_previous_behavior():
-    import httpx
-
-    from internharness import poll as poll_module
-
-    network = poll_module.Network(httpx.AsyncClient(), workday_min_gap=0)
-    assert network.time_budget is None
