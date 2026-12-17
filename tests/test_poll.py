@@ -545,3 +545,44 @@ def test_workday_429_retry_count_and_non_workday_unchanged(monkeypatch):
     assert WORKDAY_429_BACKOFF_BASE <= d0 <= WORKDAY_429_BACKOFF_BASE + 1.0
     assert WORKDAY_429_BACKOFF_BASE * 2 <= d1 <= WORKDAY_429_BACKOFF_BASE * 2 + 1.0
     assert d_cap == MAX_RETRY_WAIT
+
+
+def test_time_budget_stops_new_requests_and_fails_board_cleanly():
+    import asyncio
+
+    import httpx
+
+    from internharness import poll as poll_module
+
+    calls = []
+
+    def handler(request):
+        calls.append(request.url)
+        return httpx.Response(429, headers={"Retry-After": "5"})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            network = poll_module.Network(client, workday_min_gap=0, time_budget=0.2)
+            statuses = []
+            loop = asyncio.get_running_loop()
+            start = loop.time()
+            try:
+                await network.request("GET", "https://acme.wd5.myworkdayjobs.com/x", None, statuses)
+            except poll_module.PollError as error:
+                return str(error), loop.time() - start, statuses
+            raise AssertionError("expected PollError")
+
+    message, elapsed, statuses = asyncio.run(run())
+    assert "time budget exhausted" in message
+    assert elapsed < 1.0
+    assert statuses == [429]
+    assert len(calls) == 1
+
+
+def test_no_time_budget_keeps_previous_behavior():
+    import httpx
+
+    from internharness import poll as poll_module
+
+    network = poll_module.Network(httpx.AsyncClient(), workday_min_gap=0)
+    assert network.time_budget is None

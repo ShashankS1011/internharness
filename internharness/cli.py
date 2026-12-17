@@ -88,10 +88,12 @@ def run_poll(args) -> None:
         if missing := requested - {board.key for board in boards}:
             raise ValueError(f"boards outside the selection: {', '.join(sorted(missing))}")
     deep_cursors = extract_deep_cursors(load_state(args.state)) if getattr(args, "state", None) else {}
+    options = {}
     if deep_cursors:
-        results = asyncio.run(poll_boards(boards, deep_cursors=deep_cursors))
-    else:
-        results = asyncio.run(poll_boards(boards))
+        options["deep_cursors"] = deep_cursors
+    if getattr(args, "time_budget", None) is not None:
+        options["time_budget"] = args.time_budget
+    results = asyncio.run(poll_boards(boards, **options))
     write_json(args.out, {"schema_version": 1, "observed_at": now(), "results": results})
     for line in summarize(results):
         print(line)
@@ -298,6 +300,10 @@ def main(argv=None) -> int:
         help=f"Total Workday rotation groups (default: {WORKDAY_ROTATION_GROUPS})",
     )
     poll.add_argument("--state", type=Path, help="Optional state file for Workday deep-sweep cursors")
+    poll.add_argument(
+        "--time-budget", type=float,
+        help="Seconds after which no new requests start; unfinished boards are reported as failed",
+    )
     poll.add_argument("--out", type=Path, required=True)
     poll.set_defaults(run=run_poll)
 

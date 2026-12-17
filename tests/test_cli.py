@@ -211,8 +211,8 @@ def test_cli_poll_rotation_and_workflow_pacing(tmp_path, monkeypatch):
     assert cli.main(["poll", "--ats", "workday", "--rotation", "99", "--out", str(out)]) == 1
     assert cli.main(["poll", "--ats", "workday", "--rotation", "bogus", "--out", str(out)]) == 1
 
-    # Workflow passes --rotation and limits matrix max-parallel.
+    # Workflow passes --rotation and a Workday time budget below the 15-minute job timeout.
     wf_path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "poll.yml"
     raw = wf_path.read_text(encoding="utf-8")
-    assert "max-parallel: 3" in raw
+    assert "--time-budget 540" in raw
     assert '--rotation "$rotation"' in raw

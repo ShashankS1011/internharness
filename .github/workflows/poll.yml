@@ -38,7 +38,6 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      max-parallel: 3
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
@@ -66,7 +65,7 @@ jobs:
             state_args=(--state state.json)
           fi
           rotation=$(( ${GITHUB_RUN_NUMBER:-0} % 4 ))
-          python -m internharness poll --ats workday --shard "$SHARD" --of 8 --rotation "$rotation" "${state_args[@]}" --out "shards/workday-$SHARD.json"
+          python -m internharness poll --ats workday --shard "$SHARD" --of 8 --rotation "$rotation" --time-budget 540 "${state_args[@]}" --out "shards/workday-$SHARD.json"
         env:
           SHARD: ${{ matrix.shard }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

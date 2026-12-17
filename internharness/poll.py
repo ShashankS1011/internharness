@@ -79,7 +79,7 @@ def retry_delay(value, attempt, *, base: float = 1.0, cap: float | None = None):
 
 
 class Network:
-    def __init__(self, client, *, workday_min_gap: float | None = None):
+    def __init__(self, client, *, workday_min_gap: float | None = None, time_budget: float | None = None):
         self.client = client
         self.global_limit = asyncio.Semaphore(48)
         self.limits = defaultdict(lambda: asyncio.Semaphore(4))
@@ -90,6 +90,15 @@ class Network:
         # Workable enforces a host-wide cooldown under cursor traffic.
         self.limits[COOLDOWN_HOST] = asyncio.Semaphore(1)
         self.ready_at = defaultdict(float)
+        self.time_budget = time_budget
+        self._deadline = None
+
+    def _past_deadline(self, loop, extra: float = 0.0) -> bool:
+        if self.time_budget is None:
+            return False
+        if self._deadline is None:
+            self._deadline = loop.time() + self.time_budget
+        return loop.time() + extra > self._deadline
 
     async def request_response(self, method, url, body, statuses, *, deep: bool = False):
         host = urlsplit(url).hostname
@@ -98,6 +107,8 @@ class Network:
         loop = asyncio.get_running_loop()
         max_attempts = (WORKDAY_429_RETRIES if is_cluster else RETRIES) + 1
         for attempt in range(max_attempts):
+            if self._past_deadline(loop):
+                raise PollError("time budget exhausted")
             if deep:
                 async with self.deep_limits[host]:
                     response, status, delay, should_return, err_label = await self._attempt_request(
@@ -115,6 +126,8 @@ class Network:
             allowed_retries = WORKDAY_429_RETRIES if (is_cluster and status == 429) else RETRIES
             if attempt >= allowed_retries:
                 raise PollError(f"{label}, retry budget exhausted")
+            if self._past_deadline(loop, delay):
+                raise PollError(f"{label}, time budget exhausted")
             await asyncio.sleep(delay)
 
     async def _attempt_request(self, host, cluster, is_cluster, loop, method, url, body, statuses, attempt):
@@ -132,6 +145,8 @@ class Network:
         while (wait := max(self.ready_at[host], self.ready_at[cluster]) - loop.time()) > 0:
             if wait > MAX_RETRY_WAIT:
                 raise PollError(f"host cooldown deferred ({math.ceil(wait)}s)")
+            if self._past_deadline(loop, wait):
+                raise PollError("time budget exhausted")
             await asyncio.sleep(wait)
         if is_cluster and self.workday_min_gap > 0:
             self.ready_at[cluster] = max(
@@ -608,6 +623,7 @@ async def poll_boards(
     transport=None,
     deep_cursors: dict[str, dict[str, int]] | None = None,
     observed_at: datetime | None = None,
+    time_budget: float | None = None,
 ):
     if transport is None:
         transport = CookieFreeTransport(
@@ -622,7 +638,7 @@ async def poll_boards(
         timeout=httpx.Timeout(18, connect=8),
         trust_env=False,
     ) as client:
-        network = Network(client)
+        network = Network(client, time_budget=time_budget)
         return await asyncio.gather(
             *(
                 poll_board(
