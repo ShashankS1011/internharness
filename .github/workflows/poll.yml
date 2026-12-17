@@ -77,13 +77,15 @@ jobs:
       - name: Enrich descriptions and apply rule tags
         shell: bash
         run: |
-          python -m internharness enrich --state data/state.json --cache data/state/descriptions.jsonl.gz --feed-dir site/feed --max-requests 600 --workday-boards shards/advanced-workday.json
+          python -m internharness enrich --state data/state.json --cache data/state/descriptions.jsonl.gz \
+            --feed-dir site/feed --max-requests 600 --workday-boards shards/advanced-workday.json \
+            --workday-details shards/workday-details.json --workday-backlog data/state/workday_backlog.json
       - name: Commit data branch with conflict retry
         shell: bash
         run: |
           mkdir -p data/site/feed data/state
           cp site/feed/v1.json site/feed/new_today.json data/site/feed/
-          git -C data add -- state.json state/descriptions.jsonl.gz site/feed/v1.json site/feed/new_today.json
+          git -C data add -- state.json state/descriptions.jsonl.gz state/workday_backlog.json site/feed/v1.json site/feed/new_today.json
           if ! git -C data diff --cached --quiet; then
             git -C data -c user.name='github-actions[bot]' \
               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
@@ -105,9 +107,11 @@ jobs:
                 mkdir -p data/site/feed data/state
                 cp "$retry_cache" data/state/descriptions.jsonl.gz
                 bash cloud/merge_shards.sh
-                python -m internharness enrich --state data/state.json --cache data/state/descriptions.jsonl.gz --feed-dir site/feed --max-requests 600 --workday-boards shards/advanced-workday.json
+                python -m internharness enrich --state data/state.json --cache data/state/descriptions.jsonl.gz \
+                  --feed-dir site/feed --max-requests 600 --workday-boards shards/advanced-workday.json \
+                  --workday-details shards/workday-details.json --workday-backlog data/state/workday_backlog.json
                 cp site/feed/v1.json site/feed/new_today.json data/site/feed/
-                git -C data add -- state.json state/descriptions.jsonl.gz site/feed/v1.json site/feed/new_today.json
+                git -C data add -- state.json state/descriptions.jsonl.gz state/workday_backlog.json site/feed/v1.json site/feed/new_today.json
                 if git -C data diff --cached --quiet; then
                   break
                 fi

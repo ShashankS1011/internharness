@@ -4,7 +4,8 @@ set -euo pipefail
 shopt -s nullglob
 workday_shards=(shards/workday-[0-7].json)
 test -s shards/fast.json
-merge_args=(--state data/state.json --feed-dir site/feed --workday-boards shards/advanced-workday.json)
+merge_args=(--state data/state.json --feed-dir site/feed --workday-boards shards/advanced-workday.json
+    --workday-details shards/workday-details.json)
 if [ -s data/seed_history.json ]; then
     merge_args+=(--seed-history data/seed_history.json)
 fi

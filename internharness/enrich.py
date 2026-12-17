@@ -28,9 +28,10 @@ from .poll import (
     identifier,
     timestamp,
 )
-from .registry import Board, load_registry
+from .registry import Board, load_registry, shard_index
 from .state import close_posting, close_stale_postings, listing_hash
 from .tags import MAX_DESCRIPTION_CHARS, html_to_text, model_tagger, tag_posting
+from .workday_details import BACKLOG_PER_HOST, BACKLOG_PER_SHARD, MAX_BACKLOG_ENTRY_BYTES, WORKDAY_SHARDS
 
 DETAIL_BUDGET_PER_HOST = 150
 DETAIL_CLOSURE_RECHECK_HOURS = 6
@@ -354,6 +355,70 @@ def _apply_tags_to_record(rec: dict, text: str, *, sha: str, lhash: str, timesta
     rec["description_sha256"] = sha
 
 
+def _needs_detail_closure(rec: dict, board: dict, now_dt: datetime) -> bool:
+    last_success = board.get("last_success_at")
+    detail_checked = rec.get("detail_checked_at")
+    return (
+        board.get("complete") is False
+        and bool(last_success)
+        and _parse_ts(rec["last_seen_at"]) < _parse_ts(last_success)
+        and (
+            not detail_checked or (
+                _parse_ts(detail_checked) < _parse_ts(last_success)
+                and now_dt - _parse_ts(detail_checked) >= timedelta(hours=DETAIL_CLOSURE_RECHECK_HOURS)
+            )
+        )
+    )
+
+
+def build_workday_backlog(state: dict, cache: dict, *, observed_at: str, registry_path=None) -> list[dict]:
+    boards = {board.key: board for board in load_registry(registry_path) if board.ats == "workday"}
+    now_dt = _parse_ts(observed_at)
+    candidates = []
+    for pid, rec in state["postings"].items():
+        board = boards.get(rec["board"])
+        if board is None or rec.get("closed_at") or rec["posting"]["ats"] != "workday":
+            continue
+        posting = rec["posting"]
+        lhash = rec.get("listing_hash") or listing_hash(posting)
+        needs_desc = pid not in cache or rec.get("enriched_listing_hash") != lhash
+        if needs_desc or _needs_detail_closure(rec, state["boards"].get(board.key, {}), now_dt):
+            priority = rec["first_seen_at"] if needs_desc else (rec.get("detail_checked_at") or rec["last_seen_at"])
+            candidates.append((priority, pid, board, posting, lhash))
+
+    backlog = []
+    counts: dict[int, int] = defaultdict(int)
+    by_host: dict[str, int] = defaultdict(int)
+    for _, pid, board, posting, lhash in sorted(candidates, key=lambda entry: entry[:2]):
+        shard = shard_index(board, WORKDAY_SHARDS)
+        # Keep a slow or rate-limited tenant from filling its shard's backlog.
+        if counts[shard] >= BACKLOG_PER_SHARD or by_host[board.host] >= BACKLOG_PER_HOST:
+            continue
+        _, url, _ = detail_request_for_posting(board, posting)
+        entry = {"id": pid, "url": url, "listing_hash": lhash}
+        if len(pid) > 1024 or len(json.dumps(
+            entry, ensure_ascii=False, separators=(",", ":"),
+        ).encode()) > MAX_BACKLOG_ENTRY_BYTES:
+            continue
+        backlog.append(entry)
+        counts[shard] += 1
+        by_host[board.host] += 1
+    return backlog
+
+
+def _cache_detail(rec: dict, cache: dict, pid: str, text: str, start_date: str | None, fetched_at: str) -> None:
+    if start_date:
+        rec["posting"]["ats_published_at"] = start_date
+        rec["detail_published_at"] = start_date
+        rec["listing_hash"] = listing_hash(rec["posting"])
+    sha = sha256_text(text)
+    if pid not in cache or cache[pid].get("sha256") != sha:
+        cache[pid] = {"id": pid, "sha256": sha, "fetched_at": fetched_at, "text": text}
+    lhash = rec.get("listing_hash") or listing_hash(rec["posting"])
+    _apply_tags_to_record(rec, text, sha=sha, lhash=lhash, timestamp=fetched_at)
+    rec["detail_checked_at"] = fetched_at
+
+
 async def enrich_state(
     state: dict,
     cache: dict[str, dict],
@@ -365,6 +430,7 @@ async def enrich_state(
     transport: httpx.AsyncBaseTransport | None = None,
     skip_workday: bool = False,
     workday_boards: set[str] | None = None,
+    workday_details: dict[str, dict] | None = None,
 ) -> tuple[dict, dict[str, dict], dict]:
     """Fetch needed descriptions within host budgets, run rule tags, and check incomplete-board closures."""
     now_ts = observed_at or _now_utc()
@@ -392,9 +458,9 @@ async def enrich_state(
         {"boards": boards_state, "postings": postings_state}, observed_at=now_ts
     )
     now_dt = _parse_ts(now_ts)
-    recheck_interval = timedelta(hours=DETAIL_CLOSURE_RECHECK_HOURS)
-
     tagged_from_cache = 0
+    fetched_from_workday = 0
+    closed_from_workday = 0
     batch_work: dict[str, list[tuple[str, str, bool]]] = defaultdict(list)
     detail_work: list[tuple[str, str, bool, bool]] = []
 
@@ -407,20 +473,28 @@ async def enrich_state(
 
         board_key = rec["board"]
         board_info = boards_state.get(board_key, {})
-        last_success = board_info.get("last_success_at")
-        detail_checked = rec.get("detail_checked_at")
-        is_unseen_incomplete = (
-            board_info.get("complete") is False
-            and bool(last_success)
-            and _parse_ts(rec["last_seen_at"]) < _parse_ts(last_success)
-            and (
-                not detail_checked
-                or (
-                    _parse_ts(detail_checked) < _parse_ts(last_success)
-                    and now_dt - _parse_ts(detail_checked) >= recheck_interval
+        is_unseen_incomplete = _needs_detail_closure(rec, board_info, now_dt)
+
+        if posting["ats"] == "workday" and workday_details is not None:
+            detail = workday_details.get(pid)
+            if (
+                detail and detail["listing_hash"] == lhash
+                and detail["observed_at"] == board_info.get("last_success_at")
+                and (
+                    not rec.get("detail_checked_at")
+                    or _parse_ts(detail["observed_at"]) > _parse_ts(rec["detail_checked_at"])
                 )
-            )
-        )
+            ):
+                checked_at = detail["observed_at"]
+                if detail["outcome"] == "ok":
+                    _cache_detail(rec, out_cache, pid, detail["text"], detail["start_date"], checked_at)
+                    fetched_from_workday += 1
+                    continue
+                if _needs_detail_closure(rec, board_info, _parse_ts(checked_at)) and close_posting(
+                    out_state, pid, closed_at=checked_at,
+                ):
+                    closed_from_workday += 1
+                    continue
 
         listing_changed = rec.get("enriched_listing_hash") != lhash
         cached = out_cache.get(pid)
@@ -437,6 +511,8 @@ async def enrich_state(
             continue
 
         ats = posting["ats"]
+        if ats == "workday" and workday_details is not None:
+            continue
         if ats in BATCH_ATS and needs_desc:
             batch_work[board_key].append((rec["first_seen_at"], pid, is_unseen_incomplete))
         elif ats not in BATCH_ATS:
@@ -485,10 +561,10 @@ async def enrich_state(
     stats = {
         "requests": 0,
         "requests_by_host": defaultdict(int),
-        "fetched": 0,
+        "fetched": fetched_from_workday,
         "tagged_from_cache": tagged_from_cache,
-        "tagged": 0,
-        "closed_by_detail": 0,
+        "tagged": fetched_from_workday,
+        "closed_by_detail": closed_from_workday,
         "closed_stale": len(closed_stale),
         "errors": 0,
         "backlog_remaining": backlog_remaining,
@@ -583,18 +659,7 @@ async def enrich_state(
                     else:
                         stats["errors"] += 1
                 elif outcome == "ok":
-                    text = payload_text
-                    if start_date:
-                        rec["posting"]["ats_published_at"] = start_date
-                        rec["detail_published_at"] = start_date
-                        rec["listing_hash"] = listing_hash(rec["posting"])
-                    sha = sha256_text(text)
-                    existing = out_cache.get(pid)
-                    if existing is None or existing.get("sha256") != sha:
-                        out_cache[pid] = {"id": pid, "sha256": sha, "fetched_at": now_ts, "text": text}
-                    lhash = rec.get("listing_hash") or listing_hash(rec["posting"])
-                    _apply_tags_to_record(rec, text, sha=sha, lhash=lhash, timestamp=now_ts)
-                    rec["detail_checked_at"] = now_ts
+                    _cache_detail(rec, out_cache, pid, payload_text, start_date, now_ts)
                     stats["fetched"] += 1
                     stats["tagged"] += 1
                 else:

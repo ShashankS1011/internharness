@@ -68,3 +68,33 @@ def test_download_checks_byte_limit_before_parsing(tmp_path, monkeypatch):
     monkeypatch.setattr(download_shards, "read_shard", unexpected_parse)
     download_shards.download_shards(json.dumps([SHARD_URL]), tmp_path)
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(("board", "delta", "result_ok", "accepted"), [
+    ("workday:acme", {}, True, True),
+    ("workday:other", {}, True, False),
+    ("workday:acme", {}, False, False),
+    ("workday:acme", {"outcome": "gone"}, True, False),
+    ("workday:acme", {"start_date": "2026-02-30"}, True, False),
+    ("workday:acme", {"text": "x" * 20_001}, True, False),
+    ("workday:acme", {"listing_hash": "unknown"}, True, False),
+    ("workday:acme", {"text": "\ud800"}, True, False),
+])
+def test_download_validates_optional_workday_details(tmp_path, monkeypatch, board, delta, result_ok, accepted):
+    monkeypatch.setenv("IH_SHARD_BUCKET", "test-bucket")
+    detail = {"outcome": "ok", "listing_hash": "a" * 64, "text": "Requires Python", "start_date": None}
+    detail.update(delta)
+    payload = {
+        "schema_version": 1, "observed_at": datetime.now(timezone.utc).isoformat(),
+        "results": [{
+            "ats": "workday", "board": board, "ok": result_ok, "requests": 1, "postings": [],
+            "workday_details": {"workday:acme:R1": detail},
+        }],
+    }
+
+    def fake_curl(command, **kwargs):
+        Path(command[command.index("--output") + 1]).write_text(json.dumps(payload), encoding="utf-8")
+
+    monkeypatch.setattr(download_shards.subprocess, "run", fake_curl)
+    download_shards.download_shards(json.dumps([SHARD_URL]), tmp_path)
+    assert (tmp_path / "workday-0.json").exists() is accepted

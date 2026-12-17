@@ -10,8 +10,8 @@ from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urlsplit
 
 from internharness.cli import read_shard
+from internharness.workday_details import MAX_SHARD_BYTES, WORKDAY_SHARDS
 
-MAX_SHARD_BYTES = 20_000_000
 MAX_FUTURE_SKEW = timedelta(minutes=5)
 
 
@@ -21,7 +21,7 @@ def download_shards(workday_urls: str, directory: Path) -> None:
         path.unlink()
     try:
         urls = json.loads(workday_urls or "[]")
-        if not isinstance(urls, list) or len(urls) > 8:
+        if not isinstance(urls, list) or len(urls) > WORKDAY_SHARDS:
             raise ValueError("expected at most eight URLs")
     except (RecursionError, TypeError, ValueError):
         print("::warning::Invalid Workday URL list. Continuing with fast sources.")

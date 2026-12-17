@@ -11,12 +11,13 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
-from .enrich import DETAIL_BUDGET_PER_HOST, enrich_state, load_cache, save_cache
+from .enrich import DETAIL_BUDGET_PER_HOST, build_workday_backlog, enrich_state, load_cache, save_cache
 from .feed import build_feeds
 from .history import build_seed_history, load_seed_history
 from .poll import poll_boards
 from .registry import ATS, load_registry, select_boards
 from .state import apply_poll, extract_deep_cursors, load_state
+from .workday_details import MAX_DETAILS_PER_SHARD, valid_workday_details
 
 POSTING_FIELDS = {
     "id", "company", "title", "location", "url", "ats", "ats_published_at",
@@ -97,10 +98,18 @@ def read_shard(path: Path, seen: set[str]) -> tuple[str, list[dict]]:
     observed_at = datetime.fromisoformat(data["observed_at"])
     if observed_at.utcoffset() is None:
         raise ValueError(f"{path}: observed_at needs an explicit timezone")
+    detail_count = 0
     for row in data["results"]:
         if not valid_board_result(row):
             raise ValueError(f"{path}: invalid board result")
         board = row["board"]
+        if "workday_details" in row:
+            details = row["workday_details"]
+            if row["ats"] != "workday" or not row["ok"] or not valid_workday_details(details, board):
+                raise ValueError(f"{path}: invalid Workday details on {board}")
+            detail_count += len(details)
+            if detail_count > MAX_DETAILS_PER_SHARD:
+                raise ValueError(f"{path}: too many Workday details")
         if board in seen:
             raise ValueError(f"{path}: duplicate board {board}")
         seen.add(board)
@@ -172,6 +181,15 @@ def run_merge(args) -> None:
     if args.workday_boards is not None:
         workday_boards = sorted(board for board in advanced_boards if board.startswith("workday:"))
         write_json(args.workday_boards, workday_boards)
+    if args.workday_details is not None:
+        details = {
+            pid: dict(detail, observed_at=observed_at)
+            for observed_at, rows in batches
+            for row in rows
+            if row["board"] in advanced_boards
+            for pid, detail in row.get("workday_details", {}).items()
+        }
+        write_json(args.workday_details, details)
     write_json(args.state, state)
     for line in summarize(results):
         print(line)
@@ -227,6 +245,11 @@ def run_enrich(args) -> None:
             raise ValueError("expected a list of Workday board IDs")
         workday_boards = set(boards)
     ts = now()
+    workday_details = None
+    if args.workday_details is not None:
+        workday_details = json.loads(args.workday_details.read_text(encoding="utf-8"))
+        if not isinstance(workday_details, dict):
+            raise ValueError("expected an object of merged Workday details")
     new_state, new_cache, summary = asyncio.run(
         enrich_state(
             state,
@@ -237,10 +260,15 @@ def run_enrich(args) -> None:
             registry_path=args.registry,
             skip_workday=getattr(args, "skip_workday", False),
             workday_boards=workday_boards,
+            workday_details=workday_details,
         )
     )
     save_cache(args.cache, new_cache)
     write_json(args.state, new_state)
+    if args.workday_backlog is not None:
+        backlog = build_workday_backlog(new_state, new_cache, observed_at=ts, registry_path=args.registry)
+        write_json(args.workday_backlog, backlog)
+        print(f"Workday detail backlog: queued {len(backlog)} postings")
     if args.feed_dir is not None:
         meta_counts = _meta_counts_for_enrich(new_state, args.feed_dir)
         main_feed, today_feed = build_feeds(
@@ -296,6 +324,7 @@ def main(argv=None) -> int:
     merge.add_argument("--feed-dir", type=Path, required=True)
     merge.add_argument("--seed-history", type=Path, help="Optional seed_history.json for first_seen backfill")
     merge.add_argument("--workday-boards", type=Path, help="Write the Workday boards advanced by this merge")
+    merge.add_argument("--workday-details", type=Path, help="Write validated details from advanced Workday boards")
     merge.set_defaults(run=run_merge)
 
     seed_hist = commands.add_parser("seed-history", help="Map private history CSV URLs into posting IDs and dates")
@@ -313,6 +342,8 @@ def main(argv=None) -> int:
     enrich.add_argument("--max-requests", type=int)
     enrich.add_argument("--skip-workday", action="store_true", help="Leave Workday postings untouched")
     enrich.add_argument("--workday-boards", type=Path, help="Limit Workday enrichment to board IDs from this file")
+    enrich.add_argument("--workday-details", type=Path, help="Use merged Workday details and skip Workday requests")
+    enrich.add_argument("--workday-backlog", type=Path, help="Write pending Workday detail requests for Lambda")
     enrich.set_defaults(run=run_enrich)
 
     stats = commands.add_parser("stats", help="Show registry and persisted posting counts")

@@ -7,10 +7,13 @@ import shlex
 import subprocess
 import sys
 
+import httpx
 import yaml
 
-from internharness import cli
+from internharness import cli, enrich
 from internharness.enrich import load_cache, save_cache
+from internharness.registry import Board, shard_index
+from internharness.state import apply_poll, empty_state, listing_hash
 
 BOARD = "greenhouse:geniussports"
 POSTING = {
@@ -177,6 +180,10 @@ def test_workflow_yaml_contains_enrich_cache_concurrency_and_pinned_actions():
     assert "state/descriptions.jsonl.gz" in commit_run
     assert "bash cloud/merge_shards.sh" in commit_run
     assert "--workday-boards shards/advanced-workday.json" in commit_run
+    for script in (enrich_run, commit_run):
+        assert "--workday-details shards/workday-details.json" in script
+        assert "--workday-backlog data/state/workday_backlog.json" in script
+    assert commit_run.count("git -C data add -- state.json state/descriptions.jsonl.gz state/workday_backlog.json") == 2
     assert merge_steps[-1]["uses"].startswith("actions/upload-pages-artifact@")
     assert merge_steps[-1]["with"]["path"] == "site"
 
@@ -226,6 +233,7 @@ def test_workflow_merge_retries_fast_when_workday_shard_breaks_feed(tmp_path):
             shards / name, {"schema_version": 1, "observed_at": "2026-12-17T07:00:00Z", "results": [row]},
         )
     cli.write_json(shards / "advanced-workday.json", ["workday:stale-report"])
+    cli.write_json(shards / "workday-details.json", {"workday:stale-report:1": {}})
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     python = bin_dir / "python"
@@ -238,7 +246,106 @@ def test_workflow_merge_retries_fast_when_workday_shard_breaks_feed(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "Retrying with the fast shard only." in result.stdout
     assert json.loads((shards / "advanced-workday.json").read_text()) == []
+    assert json.loads((shards / "workday-details.json").read_text()) == {}
     state = json.loads((tmp_path / "data/state.json").read_text())
     assert set(state["boards"]) == {BOARD}
     feed = json.loads((tmp_path / "site/feed/v1.json").read_text())
     assert [posting["id"] for posting in feed["postings"]] == [POSTING["id"]]
+
+
+def test_workday_merge_enrich_handoff_queues_tags_and_guards_closure(tmp_path, monkeypatch):
+    registry = tmp_path / "registry.csv"
+    registry.write_text(
+        "company,ats,token/tenant+site,source,verified_ok\nAcme,workday,acme/wd5/Careers,curated,true\n",
+    )
+    state, cache, shard, advanced, details, backlog = (
+        tmp_path / name for name in ("state.json", "descriptions.jsonl.gz", "shard.json",
+                                     "advanced.json", "details.json", "backlog.json")
+    )
+    merge_args = ["merge", str(shard), "--state", str(state), "--feed-dir", str(tmp_path / "feed"),
+                  "--workday-boards", str(advanced), "--workday-details", str(details)]
+    enrich_args = ["enrich", "--state", str(state), "--cache", str(cache), "--registry", str(registry),
+                   "--workday-boards", str(advanced), "--workday-details", str(details),
+                   "--workday-backlog", str(backlog)]
+    calls = []
+
+    def respond(request):
+        calls.append(str(request.url))
+        assert request.url.host == "boards-api.greenhouse.io"
+        return httpx.Response(200, json={"jobs": [{"id": 7988854003, "content": "Requires Python"}]})
+
+    monkeypatch.setattr(enrich, "CookieFreeTransport", lambda **kwargs: httpx.MockTransport(respond))
+    wd_board = "workday:acme/wd5/careers"
+    wd_host = "https://acme.wd5.myworkdayjobs.com"
+    open_job, gone_job, seen_job, changed_job = [
+        dict(POSTING, id=f"{wd_board}:{key}", ats="workday", url=f"{wd_host}/Careers/job/{key}")
+        for key in ("open", "gone", "seen", "changed")
+    ]
+
+    def write_shard(observed, postings, lambda_details=None):
+        monkeypatch.setattr(cli, "now", lambda: observed)
+        row = {"ats": "workday", "board": wd_board, "ok": True, "complete": False,
+               "requests": 1, "postings": postings}
+        if lambda_details is not None:
+            row["workday_details"] = lambda_details
+        cli.write_json(shard, {"schema_version": 1, "observed_at": observed, "results": [
+            row, {"ats": "greenhouse", "board": BOARD, "ok": True, "requests": 1, "postings": [POSTING]},
+        ]})
+
+    write_shard("2026-12-17T07:00:00.000000Z", [open_job])
+    assert cli.main(merge_args) == 0
+    write_shard("2026-12-17T07:30:00.000000Z", [open_job, gone_job, seen_job, changed_job])
+    assert cli.main(merge_args) == cli.main(enrich_args) == 0
+    queued = json.loads(backlog.read_text())
+    assert [row["id"] for row in queued] == [job["id"] for job in (open_job, changed_job, gone_job, seen_job)]
+    assert queued[0] == {"id": open_job["id"], "url": f"{wd_host}/wday/cxs/acme/Careers/job/open",
+                         "listing_hash": listing_hash(open_job)}
+
+    lambda_details = {
+        item["id"]: {"outcome": "gone", "listing_hash": item["listing_hash"]} for item in queued
+    }
+    lambda_details[open_job["id"]].update(
+        outcome="ok", text="Spring 2027 internship. We will not sponsor visas.", start_date="2026-12-01",
+    )
+    lambda_details[changed_job["id"]].update(outcome="ok", text="Old listing", start_date=None)
+    observed = "2026-12-17T08:00:00.000000Z"
+    write_shard(observed, [open_job, seen_job, dict(changed_job, title="Updated title")], lambda_details)
+    assert cli.main(merge_args) == cli.main(enrich_args) == 0
+    records = json.loads(state.read_text())["postings"]
+    assert records[open_job["id"]]["tags"]["sponsorship"]["v"] == "not_offered"
+    assert records[open_job["id"]]["detail_published_at"] == "2026-12-01"
+    assert load_cache(cache)[open_job["id"]]["fetched_at"] == observed
+    assert records[gone_job["id"]]["closed_at"] == observed
+    assert records[seen_job["id"]]["closed_at"] is None
+    assert records[changed_job["id"]]["tag_status"] == "pending"
+    assert [row["id"] for row in json.loads(backlog.read_text())] == [changed_job["id"], seen_job["id"]]
+    assert cli.main(merge_args) == 0
+    assert json.loads(details.read_text()) == {}
+    assert calls == ["https://boards-api.greenhouse.io/v1/boards/geniussports/jobs?content=true"]
+
+
+def test_workday_backlog_caps_each_host_and_shard(monkeypatch):
+    boards = [Board(f"tenant{i}", "workday", f"tenant{i}", "wd5", "Careers") for i in range(100)]
+    same_shard = [board for board in boards if shard_index(board, 8) == 0][:6]
+    other_shard = next(board for board in boards if shard_index(board, 8) != 0)
+    boards = sorted([*same_shard, other_shard], key=lambda board: board.key)
+    assert len(boards) == 7
+    monkeypatch.setattr(enrich, "load_registry", lambda path: boards)
+    observed = "2026-12-17T07:00:00.000000Z"
+    rows = [
+        {
+            "ats": "workday", "board": board.key, "ok": True, "postings": [
+                dict(POSTING, id=f"{board.key}:{index:02}", ats="workday",
+                     url=f"https://{board.host}/{board.site}/job/{index:02}")
+                for index in range(21)
+            ],
+        }
+        for board in boards
+    ]
+    state = apply_poll(empty_state(), rows, observed_at=observed)
+    backlog = enrich.build_workday_backlog(state, {}, observed_at=observed)
+    ids = [item["id"] for item in backlog]
+    assert len(ids) == 120
+    assert ids == sorted(ids)
+    assert sum(pid.startswith(other_shard.key + ":") for pid in ids) == 20
+    assert all(not pid.endswith(":20") for pid in ids)
