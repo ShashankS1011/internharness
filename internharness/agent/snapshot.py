@@ -115,16 +115,27 @@ class Snapshot:
         return max(0, int((utcnow() - parse_time(self.as_of)).total_seconds()))
 
     def description(self, posting_id: str) -> str | None:
+        return next((text for _, text in self.descriptions({posting_id})), None)
+
+    def descriptions(self, posting_ids):
+        """Read selected posting descriptions in a single verified archive pass."""
         if not self.descriptions_available:
-            return None
+            return
+        remaining = set(posting_ids)
+        if not remaining:
+            return
         raw = self._read(DESCRIPTIONS_FILE, self.descriptions_digest, limit=MAX_GZIP)
         # The archive matches the bytes whose records and digests sync validated.
         with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
             for line in stream:
                 row = json.loads(line)
-                if row["id"] == posting_id:
-                    return row["text"] or None
-        return None
+                posting_id = row["id"]
+                if posting_id in remaining:
+                    remaining.remove(posting_id)
+                    if row["text"]:
+                        yield posting_id, row["text"]
+                    if not remaining:
+                        break
 
     def index(self) -> dict:
         return json.loads(self._read(INDEX_FILE, self.index_digest))
