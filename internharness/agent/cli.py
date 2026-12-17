@@ -195,7 +195,12 @@ def main(argv=None):
         if args.command == "setup":
             from .setup import setup
 
-            print(setup(root or Path.cwd(), args.client, _executable(), require_clean=root is None))
+            executable = _executable()
+            try:
+                print(setup(root or Path.cwd(), args.client, executable, require_clean=root is None))
+            except ValueError as exc:
+                print(f"ih: {exc}", file=sys.stderr)
+                return 1
             return 0
         root = root or Path.home() / ".internharness"
         if args.command == "mcp":

@@ -385,3 +385,29 @@ def test_cli_setup_requires_root_for_unrelated_files_or_home(tmp_path, monkeypat
     assert "--root" in capsys.readouterr().err
     assert not (workspace / MANIFEST).exists()
     assert not (tmp_path / ".internharness").exists()
+
+
+def test_cli_setup_prints_collision_diff_on_stderr(tmp_path, monkeypatch, capsys):
+    path = tmp_path / ".mcp.json"
+    original = _config(path, collision=True)
+    monkeypatch.setattr("internharness.agent.cli._executable", lambda: tmp_path / "ih")
+
+    assert main(["--root", str(tmp_path), "setup", "--client", "claude"]) == 1
+    output = capsys.readouterr()
+    label = ".mcp.json / internharness"
+    assert output.out == ""
+    assert f"Setup collision in {label}" in output.err
+    assert f"--- {label} (current)" in output.err
+    assert f"+++ {label} (proposed)" in output.err
+    assert "INVALID_INPUT" not in output.err
+    assert "credential-canary" not in output.err
+    assert path.read_bytes() == original
+
+
+def test_cli_setup_prints_symlink_error_on_stderr(tmp_path, monkeypatch, capsys):
+    path = tmp_path / ".mcp.json"
+    path.symlink_to(tmp_path / "other.json")
+    monkeypatch.setattr("internharness.agent.cli._executable", lambda: tmp_path / "ih")
+
+    assert main(["--root", str(tmp_path), "setup", "--client", "claude"]) == 1
+    assert f"Setup cannot use a symbolic link in {path}." in capsys.readouterr().err
