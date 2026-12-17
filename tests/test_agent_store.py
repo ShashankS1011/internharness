@@ -218,3 +218,37 @@ def test_empty_and_corrupted_claim_records_fail_before_grounding(tmp_path):
     document["stories"][0]["claims"][0]["claim_id"] = "invalid\nclaim-id"
     with pytest.raises(ValueError, match="safe and unique"):
         confirmed_stories(document)
+
+
+def test_save_profile_and_propose_is_atomic_and_stays_pending(tmp_path):
+    private = Store(tmp_path / "student")
+    story_args = {
+        "source_locator": "student intake excerpt",
+        "title": "City bike dashboard",
+        "context": "Spring 2026 stats class",
+        "action": "Cleaned dataset in pandas and built Tableau dashboard",
+        "result": None,
+        "proposed_claims": ["Cleaned a 40,000-row city bike dataset in pandas."],
+        "skill_ids": ["pandas"],
+        "level": "demonstrated",
+    }
+    profile, proposal = private.save_profile_and_propose(
+        {"target_family": "data", "weekly_hours": 4, "eligibility": {"degree": "bachelors"}},
+        story_args,
+    )
+    assert profile["target_family"] == "data"
+    assert profile["weekly_hours"] == 4
+    assert proposal["status"] == "pending"
+    stories = private.read("stories")["stories"]
+    assert len(stories) == 1
+    assert stories[0]["status"] == "pending"
+    assert stories[0]["confirmed_at"] is None
+    assert confirmed_stories(private.read("stories")) == []
+
+    # Invalid stories.json prevents profile.json from being mutated.
+    stories_path = private.root / "stories.json"
+    stories_path.write_text(json.dumps({"schema_version": 99, "stories": []}))
+    before_profile = private.read("profile")
+    with pytest.raises(ValueError, match="UNSUPPORTED_SCHEMA"):
+        private.save_profile_and_propose({"weekly_hours": 10}, story_args)
+    assert private.read("profile") == before_profile

@@ -2,7 +2,7 @@ import hashlib
 
 import pytest
 
-from internharness.agent.demand import FAMILIES, VOCABULARIES, build_index, safe_url
+from internharness.agent.demand import FAMILIES, VOCABULARIES, build_index, evidenced_skills, safe_url
 from internharness.classifiers import role
 
 
@@ -363,3 +363,16 @@ def test_unsafe_urls_not_displayed(url):
     feed = {"postings": [posting("one", "CS", url=url)]}
     records = {"one": description("one", "Qualifications\nPython is required.")}
     assert build_index(feed, records)["requirements"]["one"][0]["url"] == ""
+
+
+def test_evidenced_skills_uses_existing_vocabulary_and_aliases():
+    claim = (
+        "In Spring 2026 I cleaned a 40,000-row city bike dataset in pandas "
+        "and built a Tableau dashboard of weekday ridership for my stats class."
+    )
+    assert evidenced_skills([claim]) == {"pandas", "tableau"}
+    assert "statistics" not in evidenced_skills([claim])
+    assert evidenced_skills([
+        "Built a C++ parser with unit tests and a scikit-learn classifier.",
+        "Completed drug testing compliance training.",
+    ]) == {"cpp", "testing", "scikit_learn"}

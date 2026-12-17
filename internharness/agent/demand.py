@@ -40,6 +40,7 @@ SKILLS = {
     )
     for family, skills in VOCABULARIES.items()
 }
+ALL_SKILLS = frozenset().union(*VOCABULARIES.values())
 
 # Headings may be standalone lines or introduce text on the same line.
 SECTION_TOPICS = r"education|qualifications?|requirements?|skills?(?:sets?)?|experiences?|knowledge|competencies|criteria"
@@ -398,6 +399,15 @@ def _hits(skills: re.Pattern, clause: str) -> list[re.Match]:
         and (match.lastgroup != "r"
              or R_PREFIX.search(clause[:match.start()]) and R_SUFFIX.match(clause[match.end():]))
     ]
+
+
+def evidenced_skills(claims) -> set[str]:
+    """Return canonical skill IDs directly matched in the supplied claim texts."""
+    found = set()
+    for text in claims:
+        for pattern in SKILLS.values():
+            found.update(hit.lastgroup for hit in _hits(pattern, text))
+    return found
 
 
 def _has_requirement_cue(quote: str, skills: re.Pattern) -> bool:

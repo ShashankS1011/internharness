@@ -25,7 +25,9 @@ EXTERNAL_ACTION = re.compile(
 @pytest.mark.parametrize("name", NAMES)
 def test_skill_contract(name):
     skill = f"ih-{name}"
-    text = (SKILLS / skill / "SKILL.md").read_text()
+    raw = (SKILLS / skill / "SKILL.md").read_bytes()
+    assert len(raw) < 2048
+    text = raw.decode("utf-8")
     opening, header, body = text.split("---\n", 2)
     assert opening == ""
     metadata = yaml.safe_load(header)
@@ -70,3 +72,8 @@ def test_weekly_skill_excludes_ineligible_rows_from_gap_counts():
     text = (SKILLS / "ih-review/SKILL.md").read_text()
     gap_step = next(line for line in text.splitlines() if "each `missing_skills` item" in line)
     assert 'Exclude rows with `eligibility_status == "excluded"` before counting' in gap_step
+
+
+def test_prep_instructs_lazy_loading_of_worksheets():
+    text = (SKILLS / "ih-prep/SKILL.md").read_text().lower()
+    assert "only when" in text and "preload" in text

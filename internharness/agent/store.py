@@ -247,23 +247,52 @@ class Store:
         except FileNotFoundError:
             return _default(section)
 
+    def _prepare_update(self, directory, section, fields, *, expected=UNSPECIFIED):
+        document = self._read_document(directory, section, writable=True, expected=expected)
+        if "eligibility" in fields:
+            current = validate_eligibility(document.get("eligibility", {}))
+            updates = validate_eligibility(fields["eligibility"])
+            fields = {**fields, "eligibility": {**current, **updates}}
+        elif section == "profile" and "eligibility" in document:
+            validate_eligibility(document["eligibility"])
+        if "source_locators" in fields:
+            previous = document.get("source_locators", [])
+            fields = {**fields, "source_locators": list(dict.fromkeys(previous + fields["source_locators"]))}
+        document.update(fields, updated_at=_now())
+        return document, _encode(document)
+
+    def _build_story(self, source_locator, title, context, action, result, proposed_claims, skill_ids, level):
+        if not proposed_claims or any(not text.strip() for text in proposed_claims):
+            raise ValueError("INVALID_INPUT: Provide at least one nonempty proposed claim.")
+        story_id = uuid4().hex
+        return {
+            "story_id": story_id, "status": "pending", "source_locator": source_locator,
+            "title": title, "context": context, "action": action, "result": result,
+            "claims": [{"claim_id": uuid4().hex, "text": text} for text in proposed_claims],
+            "skill_ids": skill_ids, "level": level, "confirmed_at": None,
+        }
+
+    def _prepare_propose(self, directory, story):
+        document = self._read_document(directory, "stories", writable=True)
+        if not isinstance(document.get("stories"), list):
+            raise ValueError("INVALID_INPUT: stories.json needs a list of story records.")
+        document["stories"].append(story)
+        _stories(document)
+        return document, _encode(document)
+
+    def _proposal_summary(self, story_id):
+        return {
+            "proposal_id": story_id, "status": "pending",
+            "confirm_command": shlex.join(["ih", "--root", str(self.root), "confirm", story_id]),
+        }
+
     def update(self, section, fields, *, expected=UNSPECIFIED):
         allowed = {"profile": PROFILE_FIELDS, "plan": PLAN_FIELDS}.get(section, frozenset())
         if not allowed or fields.keys() - allowed:
             raise ValueError("INVALID_INPUT: Unsupported fields for this state section.")
         with self._write() as directory:
-            document = self._read_document(directory, section, writable=True, expected=expected)
-            if "eligibility" in fields:
-                current = validate_eligibility(document.get("eligibility", {}))
-                updates = validate_eligibility(fields["eligibility"])
-                fields = {**fields, "eligibility": {**current, **updates}}
-            elif section == "profile" and "eligibility" in document:
-                validate_eligibility(document["eligibility"])
-            if "source_locators" in fields:
-                previous = document.get("source_locators", [])
-                fields = {**fields, "source_locators": list(dict.fromkeys(previous + fields["source_locators"]))}
-            document.update(fields, updated_at=_now())
-            _write_file(directory, DOCUMENTS[section], _encode(document))
+            document, raw = self._prepare_update(directory, section, fields, expected=expected)
+            _write_file(directory, DOCUMENTS[section], raw)
             return document
 
     def save_source(self, text):
@@ -273,26 +302,26 @@ class Store:
         return f"sources/{name}"
 
     def propose(self, source_locator, title, context, action, result, proposed_claims, skill_ids, level):
-        if not proposed_claims or any(not text.strip() for text in proposed_claims):
-            raise ValueError("INVALID_INPUT: Provide at least one nonempty proposed claim.")
-        story_id = uuid4().hex
-        story = {
-            "story_id": story_id, "status": "pending", "source_locator": source_locator,
-            "title": title, "context": context, "action": action, "result": result,
-            "claims": [{"claim_id": uuid4().hex, "text": text} for text in proposed_claims],
-            "skill_ids": skill_ids, "level": level, "confirmed_at": None,
-        }
+        story = self._build_story(
+            source_locator, title, context, action, result, proposed_claims, skill_ids, level,
+        )
         with self._write() as directory:
-            document = self._read_document(directory, "stories", writable=True)
-            if not isinstance(document.get("stories"), list):
-                raise ValueError("INVALID_INPUT: stories.json needs a list of story records.")
-            document["stories"].append(story)
-            _stories(document)
-            _write_file(directory, DOCUMENTS["stories"], _encode(document))
-        return {
-            "proposal_id": story_id, "status": "pending",
-            "confirm_command": shlex.join(["ih", "--root", str(self.root), "confirm", story_id]),
-        }
+            _, raw = self._prepare_propose(directory, story)
+            _write_file(directory, DOCUMENTS["stories"], raw)
+        return self._proposal_summary(story["story_id"])
+
+    def save_profile_and_propose(self, fields, story_args):
+        if fields.keys() - PROFILE_FIELDS:
+            raise ValueError("INVALID_INPUT: Unsupported fields for this state section.")
+        story = self._build_story(**story_args)
+        with self._write() as directory:
+            profile, profile_raw = self._prepare_update(directory, "profile", fields)
+            _, stories_raw = self._prepare_propose(directory, story)
+            if len(profile_raw) > MAX_PRIVATE_BYTES or len(stories_raw) > MAX_PRIVATE_BYTES:
+                raise ValueError("INVALID_INPUT: Private file exceeds the size limit.")
+            _write_file(directory, DOCUMENTS["profile"], profile_raw)
+            _write_file(directory, DOCUMENTS["stories"], stories_raw)
+        return profile, self._proposal_summary(story["story_id"])
 
     def confirm(self, proposal_id):
         """Promote a proposal after explicit invocation of the CLI command."""
