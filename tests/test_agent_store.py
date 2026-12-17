@@ -1,0 +1,136 @@
+import json
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+from internharness.agent import local, store
+from internharness.agent.store import Store, confirmed_stories, stories_digest
+
+
+def mode(path):
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def test_atomic_private_writes_preserve_previous_document_and_enforce_lock(tmp_path, monkeypatch):
+    root = tmp_path / "student"
+    private = Store(root)
+    assert private.read("profile") == {"schema_version": 1}
+    assert not root.exists()
+    initial = private.update("profile", {"target_family": "data"})
+    assert mode(root) == 0o700
+    assert mode(root / "profile.json") == mode(root / store.LOCK) == 0o600
+
+    def interrupt(*args, **kwargs):
+        raise OSError("interrupted before replacement")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(local.os, "replace", interrupt)
+        with pytest.raises(OSError, match="interrupted"):
+            private.update("profile", {"target_family": "swe"})
+    assert private.read("profile") == initial
+    assert set(path.name for path in root.iterdir()) == {"profile.json", store.LOCK}
+
+    with local.open_absolute_directory(root.resolve()) as directory, local.writer_lock(directory, store.LOCK):
+        assert private.read("profile") == initial
+        with pytest.raises(ValueError, match="LOCK_TIMEOUT"):
+            private.update("plan", {"selected_gap": "sql"})
+    assert private.update("plan", {"selected_gap": "sql"})["schema_version"] == 1
+
+
+def test_private_store_does_not_follow_links(tmp_path):
+    root = tmp_path / "student"
+    private = Store(root)
+    private.update("plan", {})
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"schema_version":1}')
+    outside.chmod(0o600)
+    (root / "profile.json").symlink_to(outside)
+    with pytest.raises(ValueError, match="private regular file"):
+        private.read("profile")
+    with pytest.raises(ValueError, match="private regular file"):
+        private.update("profile", {"weekly_hours": 2})
+    assert outside.read_text() == '{"schema_version":1}'
+
+    (root / "profile.json").unlink()
+    os.link(outside, root / "profile.json")
+    with pytest.raises(ValueError, match="private regular file"):
+        private.read("profile")
+    alias = tmp_path / "alias"
+    alias.symlink_to(root, target_is_directory=True)
+    with pytest.raises(OSError):
+        Store(alias).update("plan", {})
+
+
+def test_tracker_deduplicates_and_recovers_an_incomplete_append(tmp_path):
+    root = tmp_path / "student"
+    private = Store(root)
+    posting = {"title": "Intern", "company": "Fictional", "url": "https://example.test/", "role_family": "Data"}
+    assert private.append_event("track-1", "posting-1", "saved", posting=posting) == {
+        "event_id": "track-1", "posting_id": "posting-1", "status": "saved", "deduplicated": False,
+    }
+    ledger = root / store.TRACKER_FILE
+    first = ledger.read_bytes()
+    assert mode(ledger) == 0o600
+    assert private.append_event("track-1", "posting-1", "saved")["deduplicated"]
+    assert ledger.read_bytes() == first
+    with ledger.open("ab") as stream:
+        stream.write(b'{"schema_version":1,"event_id":"track-2"')
+    (event,) = private.read("tracker")["events"]
+    assert event["posting"] == posting and event["schema_version"] == 1
+    private.append_event("track-2", "posting-1", "prepared")
+    assert ledger.read_bytes().startswith(first)
+    assert [row["event_id"] for row in private.read("tracker")["events"]] == ["track-1", "track-2"]
+
+
+def test_schema_migration_keeps_original_and_future_version_is_read_only(tmp_path, monkeypatch):
+    private = Store(tmp_path / "student")
+    private.update("profile", {})
+    path = private.root / "profile.json"
+    old = b'{"schema_version":0,"weekly_hours":3}'
+    path.write_bytes(old)
+    with pytest.raises(ValueError, match="UNSUPPORTED_SCHEMA"):
+        private.update("profile", {"target_family": "data"})
+    monkeypatch.setitem(store.MIGRATIONS, ("profile.json", 0), lambda document: {**document, "schema_version": 1})
+    assert private.update("profile", {"target_family": "data"})["weekly_hours"] == 3
+    backup = private.root / "profile.json.v0.backup"
+    assert backup.read_bytes() == old and mode(backup) == 0o600
+
+    path.write_text('{"schema_version":5,"future":"value"}')
+    assert private.read("profile")["future"] == "value"
+    with pytest.raises(ValueError, match="UNSUPPORTED_SCHEMA"):
+        private.update("profile", {"target_family": "swe"})
+    assert private.read("profile")["schema_version"] == 5
+
+
+def test_confirmation_and_packet_fingerprints_follow_story_edits(tmp_path):
+    private = Store(tmp_path / "student")
+    locator = private.save_source("I ran 8 trials in May 2026.")
+    assert mode(private.root / "sources") == 0o700
+    assert mode(private.root / locator) == 0o600
+    proposal = private.propose(
+        locator, "Class project", "Coursework", "Ran trials", "8 trials",
+        ["I ran 8 trials in May 2026."], ["experimentation"], "demonstrated",
+    )
+    before = private.read("stories")
+    assert proposal["status"] == "pending"
+    assert confirmed_stories(before) == []
+    story = private.confirm(proposal["proposal_id"])
+    assert story["status"] == "confirmed"
+    assert story["confirmed_at"]
+    assert private.confirm(proposal["proposal_id"]) == story
+    with pytest.raises(ValueError, match="UNCONFIRMED_CLAIM"):
+        private.save_packet("posting", "old draft", before)
+
+    current = private.read("stories")
+    fingerprint = stories_digest(current)
+    path = Path(private.save_packet("posting", f"<!-- stories-sha256: {fingerprint} -->\n", current))
+    assert mode(private.root / path) == 0o600
+    assert mode(private.root / "packets") == mode(private.root / path.parent) == 0o700
+    assert private.packet_fingerprints() == {"posting": fingerprint}
+    current["stories"][0]["status"] = "revoked"
+    (private.root / "stories.json").write_text(json.dumps(current))
+    assert stories_digest(private.read("stories")) != private.packet_fingerprints()["posting"]
+    with pytest.raises(ValueError, match="NOT_FOUND"):
+        private.confirm(proposal["proposal_id"])
