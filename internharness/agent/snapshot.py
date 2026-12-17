@@ -222,10 +222,8 @@ def _refresh(root, client, previous):
 
     feed_raw, _ = _get(client, f"{RAW}/{sha}/site/feed/v1.json", MAX_FEED)
     feed = read_feed(feed_raw)
-    descriptions_raw, _ = _get(
-        client, f"{RAW}/{sha}/state/descriptions.jsonl.gz", MAX_GZIP,
-        expected=(404,) if previous is None or not previous.descriptions_available else (),
-    )
+    allow_feed_only = previous is None or not previous.descriptions_available
+    descriptions_raw = _download_descriptions(client, sha, allow_feed_only=allow_feed_only)
     descriptions = (
         read_descriptions(descriptions_raw, {row["id"] for row in feed["postings"]})
         if descriptions_raw is not None else {}
@@ -233,6 +231,21 @@ def _refresh(root, client, previous):
     _publish(cache, sha, feed_raw, descriptions_raw, feed, descriptions)
     _write_pointer(cache, sha, descriptions_raw is not None, checked_at, new_etag)
     return active_snapshot(root)
+
+
+def _download_descriptions(client, sha, *, allow_feed_only):
+    try:
+        raw, _ = _get(client, f"{RAW}/{sha}/state/descriptions.jsonl.gz", MAX_GZIP)
+    except (httpx.NetworkError, httpx.TimeoutException):
+        if allow_feed_only:
+            return None
+        raise
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if allow_feed_only and (status in {404, 410, 429} or 500 <= status < 600):
+            return None
+        raise
+    return raw
 
 
 def sync(root: Path, *, offline: bool = False, transport=None) -> Snapshot | None:

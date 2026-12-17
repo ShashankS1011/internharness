@@ -173,10 +173,13 @@ def test_interrupted_publish_preserves_pointer_and_can_retry(tmp_path, public_fi
     assert snapshot.sync(tmp_path, transport=public_fixture.transport).sha == SHA_B
 
 
-def test_first_run_feed_only_then_complete_same_sha(tmp_path, public_fixture, monkeypatch):
+@pytest.mark.parametrize("unavailable_status", [404, 503])
+def test_first_run_feed_only_then_complete_same_sha(
+    tmp_path, public_fixture, monkeypatch, unavailable_status,
+):
     assert snapshot.sync(tmp_path, offline=True, transport=public_fixture.transport) is None
     assert not public_fixture.requests
-    public_fixture.description_status = 404
+    public_fixture.description_status = unavailable_status
     preview = snapshot.sync(tmp_path, transport=public_fixture.transport)
     assert not preview.descriptions_available
     assert snapshot.read_index(preview.directory)["families"]["swe"]["analyzed"] == 0
@@ -188,3 +191,14 @@ def test_first_run_feed_only_then_complete_same_sha(tmp_path, public_fixture, mo
     assert full.descriptions_available
     assert "If-None-Match" not in public_fixture.requests[3].headers
     assert snapshot.read_index(full.directory)["families"]["swe"]["analyzed"] == 1
+
+
+
+def test_unavailable_description_download_preserves_complete_snapshot(tmp_path, public_fixture, monkeypatch):
+    previous = snapshot.sync(tmp_path, transport=public_fixture.transport)
+    expire_cache(monkeypatch)
+    public_fixture.sha = SHA_B
+    public_fixture.description_status = 503
+    with pytest.raises(httpx.HTTPStatusError):
+        snapshot.sync(tmp_path, transport=public_fixture.transport)
+    assert snapshot.active_snapshot(tmp_path) == previous
