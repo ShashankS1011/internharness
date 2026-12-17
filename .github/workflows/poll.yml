@@ -100,7 +100,7 @@ jobs:
               fi
               retry_cache="${RUNNER_TEMP:-/tmp}/descriptions-retry.jsonl.gz"
               cp data/state/descriptions.jsonl.gz "$retry_cache"
-              git -C data fetch --no-tags --depth=1 origin refs/heads/data:refs/remotes/origin/data
+              git -C data fetch --no-tags --depth=1 origin +refs/heads/data:refs/remotes/origin/data
               if ! git -C data rebase refs/remotes/origin/data; then
                 git -C data rebase --abort || true
                 git -C data reset --hard refs/remotes/origin/data
