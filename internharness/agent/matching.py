@@ -59,7 +59,7 @@ def _valid_value(gate, value):
     if gate == "needs_sponsorship":
         return type(value) is bool
     if gate == "class_year":
-        return type(value) is int and 2020 <= value <= 2040
+        return type(value) is int and 1900 <= value <= 2200
     return isinstance(value, str) and value in DEGREE_VALUES
 
 

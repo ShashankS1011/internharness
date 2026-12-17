@@ -8,8 +8,12 @@ import shutil
 import sys
 import zlib
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
+
+from ..tags import DEGREE_ORDER
+from .demand import FAMILIES
 
 
 def local_root(explicit: Path | None) -> Path:
@@ -44,10 +48,135 @@ def _parser():
     sync.add_argument("--offline", action="store_true", help="Inspect the local snapshot without networking.")
     demand = commands.add_parser("demand", help="Print demand counts and evidence from the local snapshot.")
     demand.add_argument("family", choices=("swe", "data", "ai_ml"))
-    commands.add_parser("mcp", help="Serve the public tools over local stdio.")
+    commands.add_parser("mcp", help="Serve local public and private tools over stdio.")
     setup = commands.add_parser("setup", help="Generate the project adapter and skill stubs.")
     setup.add_argument("--client", choices=("claude", "codex", "gemini", "antigravity"), required=True)
+    intake = commands.add_parser("intake", help="Save a profile and optionally propose exact story claims.")
+    intake.add_argument("--family", choices=FAMILIES)
+    intake.add_argument("--weekly-hours", type=int)
+    intake.add_argument("--citizenship", choices=("us_citizen", "non_us_citizen", "unknown"))
+    intake.add_argument("--needs-sponsorship", choices=("yes", "no", "unknown"))
+    intake.add_argument("--class-year", help="Graduation year, or unknown.")
+    intake.add_argument("--degree", choices=(*DEGREE_ORDER, "unknown"))
+    sources = intake.add_mutually_exclusive_group()
+    sources.add_argument("--source", help="Pasted excerpt. Use --source-stdin to keep it out of shell history.")
+    sources.add_argument("--source-stdin", action="store_true", help="Read a pasted excerpt from stdin.")
+    sources.add_argument("--source-locator", help="Reference existing evidence without reading it.")
+    intake.add_argument("--title", default="")
+    intake.add_argument("--context", default="")
+    intake.add_argument("--action", default="")
+    intake.add_argument("--result")
+    intake.add_argument("--claim", action="append", default=[], help="Exact proposed claim. Repeat as needed.")
+    intake.add_argument("--skill", action="append", default=[], help="Canonical skill ID. Repeat as needed.")
+    intake.add_argument("--level", choices=("studied", "demonstrated"), default="demonstrated")
+    confirm = commands.add_parser("confirm", help="Confirm a proposal you have reviewed.")
+    confirm.add_argument("proposal_id")
+    match = commands.add_parser("match", help="Rank postings using confirmed skills and selected eligibility gates.")
+    match.add_argument("--family", choices=FAMILIES)
+    match.add_argument("--days", type=int, default=30)
+    match.add_argument("--limit", type=int, default=10)
+    plan = commands.add_parser("plan", help="Save a project and practice plan and show confirmed STAR evidence.")
+    plan.add_argument("--gap", help="Choose a canonical skill manually.")
+    packet = commands.add_parser("packet", help="Build a local Markdown draft from confirmed claims.")
+    packet.add_argument("posting_id")
+    packet.add_argument("--claim-id", action="append", help="Include specified confirmed claims only.")
+    track = commands.add_parser("track", help="Record an application event locally.")
+    track.add_argument("posting_id")
+    track.add_argument("event", choices=("saved", "prepared", "applied", "interview", "closed"))
+    track.add_argument("--event-id", help="Reuse on retry to avoid recording a second event.")
+    track.add_argument("--note")
+    review = commands.add_parser("review", help="Summarize tracker and plan progress and flag stale drafts.")
+    review.add_argument("--application", help="Set next week's application target.")
+    review.add_argument("--practice", help="Set next week's practice target.")
+    review.add_argument("--build", help="Set next week's project target.")
     return parser
+
+
+def _intake(store, args):
+    from .demand import VOCABULARIES
+
+    profile = store.read("profile")
+    fields = {}
+    if args.family:
+        fields["target_family"] = args.family
+    if args.weekly_hours is not None:
+        if not 0 <= args.weekly_hours <= 168:
+            raise ValueError("INVALID_INPUT: Weekly hours must be between 0 and 168.")
+        fields["weekly_hours"] = args.weekly_hours
+    eligibility = {}
+    for key in ("citizenship", "needs_sponsorship", "class_year", "degree"):
+        value = getattr(args, key)
+        if value is not None:
+            if value == "unknown":
+                value = None
+            elif key == "class_year":
+                value = int(value)
+                if not 1900 <= value <= 2200:
+                    raise ValueError("INVALID_INPUT: Enter a four-digit graduation year.")
+            elif key == "needs_sponsorship":
+                value = value == "yes"
+            eligibility[key] = value
+    if eligibility:
+        fields["eligibility"] = eligibility
+    if any(not claim.strip() for claim in args.claim):
+        raise ValueError("INVALID_INPUT: Each claim must contain text.")
+    family = args.family or profile.get("target_family")
+    skills = VOCABULARIES[family] if family else set().union(*VOCABULARIES.values())
+    if not set(args.skill).issubset(skills):
+        raise ValueError("INVALID_INPUT: Choose canonical skill IDs for your target family.")
+    locator = args.source_locator
+    source = sys.stdin.read(1_000_001) if args.source_stdin else args.source
+    if source is not None:
+        if len(source.encode()) > 1_000_000:
+            raise ValueError("INVALID_INPUT: Source excerpt exceeds 1 MB.")
+        locator = store.save_source(source)
+    if locator:
+        fields["source_locators"] = [locator]
+    profile = store.update("profile", fields)
+    result = {"profile": profile}
+    if args.claim:
+        result["proposal"] = store.propose(
+            locator or "applicant intake", args.title, args.context, args.action, args.result,
+            args.claim, args.skill, args.level,
+        )
+        result["exact_proposed_claims"] = args.claim
+    return result
+
+
+def _private_command(root, args):
+    from .matching import match
+    from .snapshot import active_snapshot
+    from .store import Store, confirmed_stories
+    from .workflow import build_packet, make_plan, posting_snapshot, review
+
+    store = Store(root)
+    if args.command == "intake":
+        return _intake(store, args)
+    if args.command == "confirm":
+        return store.confirm(args.proposal_id)
+    snapshot = active_snapshot(root)
+    if args.command == "review":
+        targets = {
+            key: getattr(args, key) for key in ("application", "practice", "build")
+            if getattr(args, key) is not None
+        }
+        return review(store, snapshot, targets)
+    if args.command == "match":
+        result = match(snapshot, store.read("profile"), confirmed_stories(store.read("stories")),
+                       family=args.family, days=args.days, limit=args.limit)
+        return {
+            "snapshot_sha": snapshot.sha, "as_of": snapshot.as_of, "stale": snapshot.stale,
+            "score_basis": "Detected core groups in the target vocabulary. Null means insufficient text to score.",
+            **result,
+        }
+    if args.command == "plan":
+        return make_plan(store, snapshot, args.gap)
+    if args.command == "packet":
+        return build_packet(store, snapshot, args.posting_id, args.claim_id)
+    return store.append_event(
+        args.event_id or uuid4().hex, args.posting_id, args.event, args.note,
+        posting_snapshot(snapshot, args.posting_id),
+    )
 
 
 def main(argv=None):
@@ -66,7 +195,7 @@ def main(argv=None):
                     raise
                 raise ValueError('Install the agent extra with pip install "internharness[agent]".') from exc
             asyncio.run(serve(root))
-        else:
+        elif args.command in {"sync", "demand"}:
             from .snapshot import active_snapshot, sync
 
             snapshot = (
@@ -92,6 +221,9 @@ def main(argv=None):
                         "snapshot_age_seconds": snapshot.age_seconds,
                     },
                 }, ensure_ascii=False, indent=2))
+        else:
+            result = _private_command(root, args)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
     except (ValueError, TypeError, KeyError, OSError, EOFError, zlib.error, httpx.HTTPError) as exc:
         print(f"ih: {exc}", file=sys.stderr)
         return 1
