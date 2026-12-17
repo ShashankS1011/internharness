@@ -13,8 +13,10 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 import httpx
 
+from internharness.workday_details import WORKDAY_SHARDS
+
 WORKFLOW_URL = "https://api.github.com/repos/arnoldokoye/internharness/actions/workflows/poll.yml"
-SHARD_COUNT = 8
+SHARD_COUNT = WORKDAY_SHARDS
 DISPATCH_RESERVE_MS = 45_000
 LOG = logging.getLogger(__name__)
 

@@ -83,7 +83,7 @@ class Network:
         self.limits[COOLDOWN_HOST] = asyncio.Semaphore(1)
         self.ready_at = defaultdict(float)
 
-    async def request_response(self, method, url, body, statuses, *, deep: bool = False):
+    async def request_response(self, method, url, body, statuses, *, deep: bool = False, max_429=None):
         host = urlsplit(url).hostname
         loop = asyncio.get_running_loop()
         for attempt in range(RETRIES + 1):
@@ -99,6 +99,8 @@ class Network:
             if should_return:
                 return response
             label = err_label or f"HTTP {status}"
+            if max_429 is not None and status == 429 and statuses.count(429) >= max_429:
+                raise PollError(f"{label}, rate limit budget exhausted")
             if delay > MAX_RETRY_WAIT:
                 raise PollError(f"{label}, retry deferred ({math.ceil(delay)}s)")
             if attempt == RETRIES:

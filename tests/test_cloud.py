@@ -11,7 +11,7 @@ import pytest
 
 from cloud import coordinator, worker
 from internharness import poll
-from internharness.registry import shard_index
+from internharness.registry import Board, shard_index
 
 LAMBDA_CONTEXT = SimpleNamespace(get_remaining_time_in_millis=lambda: 900_000)
 
@@ -42,12 +42,16 @@ def test_worker_polls_with_cursors_and_writes_shard(monkeypatch, caplog, state_s
         assert remaining_poll_seconds() == 555
         return rows
 
+    async def fetch_backlog(client):
+        return []
+
     def aws_client(service):
         assert service == "s3"
         return SimpleNamespace(put_object=lambda **kwargs: writes.append(kwargs))
 
     monkeypatch.setattr(worker, "load_registry", lambda: [board, SimpleNamespace(ats="lever")])
     monkeypatch.setattr(worker, "poll_boards", poll)
+    monkeypatch.setattr(worker, "fetch_backlog", fetch_backlog)
     monkeypatch.setattr(worker.httpx, "get", get)
     monkeypatch.setattr(worker.boto3, "client", aws_client)
     monkeypatch.setattr(worker, "now", lambda: "2026-12-17T07:00:00Z")
@@ -86,6 +90,80 @@ def test_budgeted_poll_keeps_finished_boards_and_omits_unfinished_ones(monkeypat
 
     assert started == boards[:2]
     assert results == [{"board": "fast", "ok": True}]
+
+
+def test_worker_details_only_fetch_its_successful_boards_and_stop_repeated_429():
+    limited, healthy, outside, failed = [
+        Board(token, "workday", token, "wd5", "careers")
+        for token in ("limited", "healthy", "outside", "failed")
+    ]
+    results = [
+        {"board": board.key, "ok": board is not failed} for board in (limited, healthy, failed)
+    ]
+    backlog = [
+        {"id": f"{board.key}:{key}", "url": f"{board.cxs}/job/{key}", "listing_hash": "a" * 64}
+        for board, key in (
+            (limited, "first"), (limited, "skipped"), (outside, "foreign"),
+            (failed, "skipped"), (healthy, "open"), (healthy, "gone"),
+        )
+    ]
+    backlog.insert(0, dict(backlog[4], url="https://example.test/job/injected"))
+    requested = []
+
+    def respond(request):
+        url = str(request.url)
+        if url == worker.BACKLOG_URL:
+            return httpx.Response(200, json=backlog)
+        requested.append(url)
+        if request.url.host == limited.host:
+            return httpx.Response(429, headers={"Retry-After": "0"})
+        if url.endswith("/gone"):
+            return httpx.Response(404)
+        return httpx.Response(200, json={
+            "jobPostingInfo": {"jobDescription": "<p>Requires Python</p>", "startDate": "2026-12-17"},
+        })
+
+    asyncio.run(worker.fetch_details(
+        [limited, healthy, failed], results, lambda: 10, transport=httpx.MockTransport(respond),
+    ))
+    assert requested == [f"{limited.cxs}/job/first"] * 2 + [
+        f"{healthy.cxs}/job/open", f"{healthy.cxs}/job/gone",
+    ]
+    assert "workday_details" not in results[0] and "workday_details" not in results[2]
+    assert results[1]["workday_details"] == {
+        f"{healthy.key}:open": {
+            "outcome": "ok", "listing_hash": "a" * 64, "text": "Requires Python", "start_date": "2026-12-17",
+        },
+        f"{healthy.key}:gone": {"outcome": "gone", "listing_hash": "a" * 64},
+    }
+
+
+@pytest.mark.parametrize("backlog_status", [200, 404, 503])
+def test_worker_details_cancel_at_budget_and_skip_at_write_reserve(backlog_status):
+    board = Board("acme", "workday", "acme", "wd5", "careers")
+    results = [{"board": board.key, "ok": True}]
+    requested = []
+    cancelled = []
+
+    async def respond(request):
+        requested.append(str(request.url))
+        if str(request.url) == worker.BACKLOG_URL:
+            return httpx.Response(backlog_status, json=[
+                {"id": f"{board.key}:{key}", "url": f"{board.cxs}/job/{key}", "listing_hash": "a" * 64}
+                for key in ("slow", "skipped")
+            ])
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.append(True)
+
+    transport = httpx.MockTransport(respond)
+    asyncio.run(worker.fetch_details([board], results, lambda: 0, transport=transport))
+    assert requested == []
+    asyncio.run(worker.fetch_details([board], results, lambda: 0.05, transport=transport))
+    assert requested == [worker.BACKLOG_URL] + ([f"{board.cxs}/job/slow"] if backlog_status == 200 else [])
+    assert bool(cancelled) == (backlog_status == 200)
+    assert "workday_details" not in results[0]
 
 
 def mock_dispatch(monkeypatch, clients, *, token=" ghp_fake-test-token\n", pending=None):
