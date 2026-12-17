@@ -124,6 +124,12 @@ R_SUFFIX = re.compile(
 CHOICE_SEPARATOR = re.compile(r"\s*[,/]?\s+\b(?:and/or|or)\b\s+", re.I)
 EXPLICIT_CHOICE = re.compile(r"\b(?:at least\s+)?one\s+of\b(?:\s+the\s+following\b)?\s*:?\s*", re.I)
 EXPLICIT_SEPARATOR = re.compile(r"\s*,\s*(?:(?:and/or|or|and)\s+)?|\s+(?:and/or|or|and)\s+", re.I)
+COUNTED_EXAMPLES = re.compile(
+    r"\b(?:at least\s+one|one\s+or\s+more|one|any|an?)\s+(?!of\b)[\w-]+(?:\s+[\w-]+)*"
+    r"(?:\s*\((?P<parenthetical>[^()]+)\)|\s+such\s+as\s+(?P<examples>[^()]+))\s*[.!?]*$", re.I,
+)
+EXAMPLE_TAIL = re.compile(r"(?:,\s*|\s+)(?:etc\.?|or similar|and the like)$", re.I)
+PARENTHETICAL = re.compile(r"\s*\(([^()]+)\)\s*[.!?]*$")
 BEFORE_CHOICE = re.compile(r"(?:,\s*(?:and\s+)?|\s+and\s+)$", re.I)
 AFTER_CHOICE = re.compile(r",\s*(?:plus|as well as)\s+", re.I)
 SLASH_CHOICE = re.compile(r"(?<=[\w+])\s*/\s*(?=\w)")
@@ -357,6 +363,18 @@ def _choice_skills(clause: str, skills: re.Pattern, explicit: re.Match | None) -
     return tuple(dict.fromkeys(choices)) if len(set(choices)) > 1 else None
 
 
+def _example_skills(examples: str, skills: re.Pattern) -> tuple[str, ...]:
+    """Map standalone list members and skip examples outside the family vocabulary."""
+    body = EXAMPLE_TAIL.sub("", examples.strip().rstrip(".!?"))
+    choices = []
+    for arm in EXPLICIT_SEPARATOR.split(body):
+        arm = arm.strip()
+        for hit in _hits(skills, arm):
+            if hit.span() == (0, len(arm)):
+                choices.append(hit.lastgroup)
+    return tuple(dict.fromkeys(choices))
+
+
 def _extract(posting: dict, description: dict, family: str) -> tuple[list[dict], list[dict]]:
     skills = SKILLS[family]
     requirements = []
@@ -367,20 +385,33 @@ def _extract(posting: dict, description: dict, family: str) -> tuple[list[dict],
         # Keep examples compact and retain whole requirements.
         if len(quote) > 800:
             continue
-        hits = _hits(skills, quote)
+        clause = quote
+        hits = _hits(skills, clause)
+        examples = COUNTED_EXAMPLES.search(clause)
+        refinement = PARENTHETICAL.search(clause)
+        if refinement and any(hit.end() == refinement.start() for hit in hits):
+            examples = None
+            if CHOICE_SEPARATOR.search(refinement[1]):
+                # A choice of variants attached to a named skill qualifies that skill.
+                clause = clause[:refinement.start()]
+                hits = _hits(skills, clause)
         identity = (kind, " ".join(quote.split()).casefold())
-        explicit = EXPLICIT_CHOICE.search(quote)
-        if (not hits and not explicit) or identity in seen:
+        explicit = EXPLICIT_CHOICE.search(clause)
+        if explicit:
+            examples = None
+        if (not hits and not explicit and not examples) or identity in seen:
             continue
         seen.add(identity)
         context = {"heading": heading, "quote": quote, "kind": kind, "description_sha256": description["sha256"]}
-        alternative = bool(explicit or CHOICE_SEPARATOR.search(quote)) or any(
-            SLASH_CHOICE.match(quote, hit.end())
-            or quote[:hit.start()].rstrip().endswith("/")
+        alternative = bool(examples or explicit or CHOICE_SEPARATOR.search(clause)) or any(
+            SLASH_CHOICE.match(clause, hit.end())
+            or clause[:hit.start()].rstrip().endswith("/")
             for hit in hits
         )
-        if alternative:
-            choice = _choice_skills(quote, skills, explicit)
+        if examples:
+            groups = (_example_skills(examples["parenthetical"] or examples["examples"], skills),)
+        elif alternative:
+            choice = _choice_skills(clause, skills, explicit)
             if choice is None:
                 review.append(context)
                 continue

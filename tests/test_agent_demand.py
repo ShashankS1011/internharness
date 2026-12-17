@@ -260,6 +260,47 @@ def test_choice_keeps_requirements_before_and_after_the_list():
     assert all(row["quote"] in text for row in evidence)
 
 
+@pytest.mark.parametrize(("quote", "expected"), [
+    ("Experience with at least one cloud provider (AWS, GCP, Azure, etc.)", []),
+    ("Fluency in one or more programming languages (Java, Go, C++)", ["java", "cpp"]),
+    ("Knowledge of any modern frontend framework (React, Vue, or Svelte)", ["react"]),
+    ("Proficiency in a scripting language such as Python, Ruby, or Bash", ["python"]),
+    ("Experience with a container tool (Docker, Podman, etc.)", ["docker"]),
+    ("Experience with a programming language (Java, Python or similar)", ["java", "python"]),
+    ("Proficiency in a scripting language such as Python, Ruby, and the like", ["python"]),
+])
+def test_counted_examples_form_one_alternative_group(quote, expected):
+    text = f"Qualifications\n- {quote}"
+    result = build_index(
+        {"postings": [posting("example", "CS")]},
+        {"example": description("example", text)},
+    )
+    evidence = result["requirements"].get("example", [])
+    assert [row["skill"] for row in evidence] == expected
+    assert all(row["alternative"] and row["quote"] == quote and row["quote"] in text for row in evidence)
+    assert len({row["group_id"] for row in evidence}) == bool(expected)
+    assert not result["review"]
+    for row in result["families"]["swe"]["skills"]:
+        assert row["core"] == 0
+        assert row["alternative"] == (row["skill"] in expected)
+
+
+@pytest.mark.parametrize(("quote", "expected"), [
+    ("Strong skills in Python (pandas, NumPy)", ["python", "pandas"]),
+    ("Experience with SQL (PostgreSQL or MySQL)", ["sql"]),
+    ("Experience with a strong foundation in Python (pandas, NumPy)", ["python", "pandas"]),
+])
+def test_skill_with_parenthetical_refinement_stays_core(quote, expected):
+    text = f"Qualifications\n- {quote}"
+    result = _data_index(text)
+    evidence = result["requirements"].get("example", [])
+    assert [(row["skill"], row["kind"], row["alternative"], row["quote"]) for row in evidence] == [
+        (skill, "core", False, quote) for skill in expected
+    ]
+    assert all(row["quote"] in text for row in evidence)
+    assert not result["review"]
+
+
 @pytest.mark.parametrize("quote", [
     "Experience in at least one of Python, SQL, and SAS.",
     "Experience in at least one of SQL and Tableau, or Excel.",
