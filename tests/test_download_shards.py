@@ -8,6 +8,8 @@ from cloud import download_shards
 
 
 SHARD_URL = "https://test-bucket.s3.us-east-2.amazonaws.com/workday/run/workday-0.json"
+DETAIL = {"outcome": "ok", "listing_hash": "a" * 64, "text": "Requires Python"}
+FAILED = {"outcome": "failed", "listing_hash": "a" * 64}
 
 
 @pytest.mark.parametrize(("bucket", "url"), [
@@ -70,26 +72,24 @@ def test_download_checks_byte_limit_before_parsing(tmp_path, monkeypatch):
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize(("board", "delta", "result_ok", "accepted"), [
-    ("workday:acme", {}, True, True),
-    ("workday:other", {}, True, False),
-    ("workday:acme", {}, False, False),
-    ("workday:acme", {"outcome": "gone"}, True, False),
-    ("workday:acme", {"start_date": "2026-02-30"}, True, False),
-    ("workday:acme", {"text": "x" * 20_001}, True, False),
-    ("workday:acme", {"listing_hash": "unknown"}, True, False),
-    ("workday:acme", {"text": "\ud800"}, True, False),
-])
-def test_download_validates_optional_workday_details(tmp_path, monkeypatch, board, delta, result_ok, accepted):
+def _workday_result(board, details, *, ok=True):
+    posting = {
+        "id": f"{board}:listed", "ats": "workday", "company": "Acme", "title": "Software Intern",
+        "location": "", "url": "https://acme.wd5.myworkdayjobs.com/Careers/job/Intern",
+        "ats_published_at": None, "ats_updated_at": None, "term_guess": None,
+        "role_family": "Other", "us_flag": "Unknown",
+    }
+    return {
+        "ats": "workday", "board": board, "ok": ok, "requests": 1,
+        "postings": [posting] if ok else [], "workday_details": details,
+    }
+
+
+def _download_results(tmp_path, monkeypatch, results):
     monkeypatch.setenv("IH_SHARD_BUCKET", "test-bucket")
-    detail = {"outcome": "ok", "listing_hash": "a" * 64, "text": "Requires Python", "start_date": None}
-    detail.update(delta)
     payload = {
         "schema_version": 1, "observed_at": datetime.now(timezone.utc).isoformat(),
-        "results": [{
-            "ats": "workday", "board": board, "ok": result_ok, "requests": 1, "postings": [],
-            "workday_details": {"workday:acme:R1": detail},
-        }],
+        "results": results,
     }
 
     def fake_curl(command, **kwargs):
@@ -97,4 +97,56 @@ def test_download_validates_optional_workday_details(tmp_path, monkeypatch, boar
 
     monkeypatch.setattr(download_shards.subprocess, "run", fake_curl)
     download_shards.download_shards(json.dumps([SHARD_URL]), tmp_path)
-    assert (tmp_path / "workday-0.json").exists() is accepted
+    return json.loads((tmp_path / "workday-0.json").read_text())["results"]
+
+
+@pytest.mark.parametrize(("details", "result_ok", "kept"), [
+    pytest.param({"workday:acme:R1": DETAIL}, True, True, id="same-board-unlisted-posting"),
+    pytest.param({"workday:acme:R1": FAILED}, True, True, id="failed-attempt"),
+    pytest.param({"workday:other:R1": DETAIL}, True, False, id="foreign-board"),
+    pytest.param({"workday:acme:R1": DETAIL}, False, False, id="failed-listing"),
+    pytest.param({"workday:acme:R1": dict(FAILED, outcome="gone")}, True, False, id="legacy-gone"),
+    pytest.param({"workday:acme:R1": dict(DETAIL, start_date="2026-02-30")}, True, False, id="invalid-date"),
+    pytest.param(
+        {"workday:acme:R1": dict(DETAIL, start_date="9999-12-31T23:59:59-23:59")},
+        True, False, id="overflowing-date",
+    ),
+    pytest.param({"workday:acme:R1": dict(DETAIL, text="x" * 20_001)}, True, False, id="oversized-text"),
+    pytest.param({"workday:acme:R1": dict(DETAIL, listing_hash="unknown")}, True, False, id="invalid-hash"),
+    pytest.param({"workday:acme:R1": dict(DETAIL, text="\ud800")}, True, False, id="surrogate"),
+    pytest.param({"workday:acme:R1": dict(DETAIL, text=[])}, True, False, id="wrong-text-type"),
+    pytest.param([], True, False, id="wrong-details-type"),
+])
+def test_download_validates_optional_workday_details(tmp_path, monkeypatch, details, result_ok, kept):
+    row = _workday_result("workday:acme", details, ok=result_ok)
+    expected = row.copy()
+    if not kept:
+        expected.pop("workday_details")
+    assert _download_results(tmp_path, monkeypatch, [row]) == [expected]
+
+
+def test_download_keeps_valid_details_from_other_boards_and_drops_legacy_gone(tmp_path, monkeypatch):
+    bad = _workday_result("workday:acme", {"workday:other:R1": DETAIL})
+    good = _workday_result("workday:other", {
+        "workday:other:R1": DETAIL,
+        "workday:other:R2": dict(FAILED, outcome="gone"),
+    })
+    downloaded = _download_results(tmp_path, monkeypatch, [bad, good])
+    bad.pop("workday_details")
+    good["workday_details"].pop("workday:other:R2")
+    assert downloaded == [bad, good]
+
+
+@pytest.mark.parametrize("second_count", [20, 21])
+def test_download_enforces_shard_detail_count_without_losing_listings(tmp_path, monkeypatch, second_count):
+    rows = [
+        _workday_result(board, {f"{board}:R{i}": DETAIL for i in range(count)})
+        for board, count in (("workday:acme", 20), ("workday:other", second_count))
+    ]
+    downloaded = _download_results(tmp_path, monkeypatch, rows)
+    if second_count == 20:
+        assert downloaded == rows
+    else:
+        for row in rows:
+            row.pop("workday_details")
+        assert downloaded == rows

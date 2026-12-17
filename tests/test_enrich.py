@@ -5,7 +5,7 @@ import json
 
 import httpx
 
-from internharness.enrich import DETAIL_BUDGET_PER_HOST, enrich_state, load_cache, save_cache, sha256_text
+from internharness.enrich import DETAIL_BUDGET_PER_HOST, build_workday_backlog, enrich_state, load_cache, save_cache, sha256_text
 from internharness.state import apply_poll, empty_state
 
 
@@ -183,7 +183,7 @@ def test_cheapest_endpoints_and_incremental_caching_across_all_six_ats(tmp_path)
     assert urls_hit == ["https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true"]
 
 
-def test_detail_check_closes_confirmed_gone_postings_on_incomplete_workday_board():
+def test_direct_workday_detail_failures_leave_postings_open():
     wd_board = "workday:adobe/wd5/external_experienced"
     p_gone_404 = _posting(
         wd_board, "workday", "R404", "Intern 404",
@@ -232,12 +232,84 @@ def test_detail_check_closes_confirmed_gone_postings_on_incomplete_workday_board
     state, _, summary = asyncio.run(
         enrich_state(state, {}, observed_at="2026-12-16T10:15:00Z", transport=httpx.MockTransport(handler))
     )
-    assert summary["closed_by_detail"] == 2
-    assert state["postings"][p_gone_404["id"]]["closed_at"] == "2026-12-16T10:15:00Z"
-    assert state["postings"][p_gone_msg["id"]]["closed_at"] == "2026-12-16T10:15:00Z"
-    # Confirmed-open and transient-error postings stay open!
-    assert state["postings"][p_still_open["id"]]["closed_at"] is None
-    assert state["postings"][p_transient["id"]]["closed_at"] is None
+    assert summary["closed_by_detail"] == 0
+    assert all(rec["closed_at"] is None for rec in state["postings"].values())
+
+
+def test_workday_detail_ingests_before_enrich_stale_sweep_and_ignores_closed_postings():
+    board = "workday:acme"
+    open_job, closed_job = [
+        _posting(board, "workday", suffix, "Intern", f"https://example.test/jobs/{suffix}")
+        for suffix in ("open", "closed")
+    ]
+    state = apply_poll(
+        empty_state(), [_poll_result(board, "workday", [open_job, closed_job], complete=False)],
+        observed_at="2026-11-26T08:00:00Z",
+    )
+    observation = "2026-12-17T07:59:00Z"
+    state = apply_poll(
+        state, [_poll_result(board, "workday", [], complete=False)], observed_at=observation,
+    )
+    closed_id = closed_job["id"]
+    state["postings"][closed_id]["closed_at"] = observation
+    details = {
+        pid: {"outcome": "ok", "text": "Requires Python", "observed_at": observation,
+              "listing_hash": rec["listing_hash"]}
+        for pid, rec in state["postings"].items()
+    }
+    cutoff = "2026-12-17T08:00:00Z"
+    state, cache, summary = asyncio.run(
+        enrich_state(state, {}, observed_at=cutoff, workday_details=details)
+    )
+    assert set(cache) == {open_job["id"]}
+    assert state["postings"][open_job["id"]]["closed_at"] == cutoff
+    assert state["postings"][closed_id]["closed_at"] == observation
+    assert summary["closed_stale"] == summary["fetched"] == 1
+    assert summary["closed_by_detail"] == 0
+
+
+def test_workday_backlog_rotates_failures_and_stops_after_five(tmp_path):
+    registry = tmp_path / "registry.csv"
+    registry.write_text(
+        "company,ats,token/tenant+site,source,verified_ok\nAcme,workday,acme/wd5/Careers,curated,true\n"
+    )
+    board = "workday:acme/wd5/careers"
+    jobs = [
+        _posting(board, "workday", f"{i:02}", "Intern", f"https://acme.wd5.myworkdayjobs.com/Careers/job/{i}")
+        for i in range(21)
+    ]
+    later = jobs[-1]["id"]
+    row = _poll_result(board, "workday", jobs, complete=False)
+    state = apply_poll(empty_state(), [row], observed_at="2026-12-17T07:00:00Z")
+    cache = {}
+    for tick in range(6):
+        backlog = build_workday_backlog(state, cache, registry_path=registry)
+        ids = [item["id"] for item in backlog]
+        if tick == 0:
+            assert len(ids) == 20 and later not in ids
+        if tick == 1:
+            assert ids[0] == later
+        observed = f"2026-12-17T07:{tick + 1:02}:00Z"
+        state = apply_poll(state, [row], observed_at=observed)
+        details = {
+            item["id"]: {"outcome": "failed", "observed_at": observed, "listing_hash": item["listing_hash"]}
+            for item in backlog
+        }
+        if later in details:
+            details[later].update(outcome="ok", text="Requires Python")
+        state, cache, _ = asyncio.run(
+            enrich_state(state, cache, observed_at=observed, workday_details=details)
+        )
+        if tick == 0:
+            replayed, _, _ = asyncio.run(
+                enrich_state(state, cache, observed_at=observed, workday_details=details)
+            )
+            assert replayed["postings"] == state["postings"]
+    assert set(cache) == {later}
+    for job in jobs[:-1]:
+        rec = state["postings"][job["id"]]
+        assert rec["detail_attempts"] == 5 and rec["closed_at"] is None
+    assert build_workday_backlog(state, cache, registry_path=registry) == []
 
 
 def test_host_budget_and_oldest_first_backlog_carryover():
@@ -343,7 +415,7 @@ def test_workday_detail_start_date_sets_ats_published_at_and_survives_repolls():
     assert s2["requests"] == 0
 
 
-def test_enrich_throttles_incomplete_recheck_and_prunes_old_closed_cache():
+def test_enrich_skips_workday_rechecks_and_prunes_old_closed_cache():
     wd_board = "workday:nvidia/wd5/nvidiaexternalcareersite"
     p1 = _posting(
         wd_board, "workday", "JR1", "Software Intern",
@@ -385,7 +457,7 @@ def test_enrich_throttles_incomplete_recheck_and_prunes_old_closed_cache():
     assert "greenhouse:orphan:2" not in cache
     assert p1["id"] in cache
 
-    # 10 minutes later, incomplete poll only sees p2; p1 was detail-checked 10m ago (<6h), so no re-check yet.
+    # The next incomplete poll only sees p2.
     state = apply_poll(
         state,
         [_poll_result(wd_board, "workday", [p2], complete=False)],
@@ -394,10 +466,9 @@ def test_enrich_throttles_incomplete_recheck_and_prunes_old_closed_cache():
     state, cache, s2 = asyncio.run(
         enrich_state(state, cache, observed_at="2026-12-16T08:20:00Z", transport=transport)
     )
-    # Only p2 needs fetching; p1 re-check is throttled.
     assert s2["requests"] == 1
 
-    # 7 hours later, another incomplete poll sees p2; p1 re-check now runs.
+    # Neither cached Workday description needs a recheck after another poll.
     state = apply_poll(
         state,
         [_poll_result(wd_board, "workday", [p2], complete=False)],
@@ -406,7 +477,7 @@ def test_enrich_throttles_incomplete_recheck_and_prunes_old_closed_cache():
     state, cache, s3 = asyncio.run(
         enrich_state(state, cache, observed_at="2026-12-16T15:05:00Z", transport=transport)
     )
-    assert s3["requests"] == 1
+    assert s3["requests"] == 0
 
 
 def test_fast_only_enrichment_leaves_stale_and_pending_workday_postings_untouched():

@@ -140,8 +140,7 @@ def test_finding_05_workday_http_200_transient_error_payload_does_not_close_post
     assert outcome_empty == "error"
 
 
-def test_finding_06_stale_rule_does_not_close_incomplete_board_posting_just_confirmed_live_by_detail():
-    """Finding 6 (HIGH): Incomplete-board posting confirmed 200 OK by detail check 10m ago must NOT be closed as 21-day stale."""
+def test_workday_stale_rule_uses_listing_time_after_successful_detail():
     wd_board = "workday:nvidia/wd5/nvidiaexternalcareersite"
     p1 = {
         "id": f"{wd_board}:JR1",
@@ -164,7 +163,7 @@ def test_finding_06_stale_rule_does_not_close_incomplete_board_posting_just_conf
         [{"board": wd_board, "ats": "workday", "ok": True, "complete": False, "postings": [p1], "requests": 2}],
         observed_at="2026-12-01T10:00:00Z",
     )
-    # Day 22 (20m before stale check): poll only returns JR2; enrich confirms JR1 is STILL OPEN (200 OK, canApply=True).
+    # Day 22, twenty minutes before the stale cutoff. The poll only returns JR2.
     state = apply_poll(
         state,
         [{"board": wd_board, "ats": "workday", "ok": True, "complete": False, "postings": [p2], "requests": 2}],
@@ -182,13 +181,14 @@ def test_finding_06_stale_rule_does_not_close_incomplete_board_posting_just_conf
             ),
         )
     )
-    assert state["postings"][p1["id"]]["detail_checked_at"] == "2026-12-22T09:50:00Z"
+    assert cache[p1["id"]]["text"] == "Still open!"
+    assert state["postings"][p1["id"]]["last_seen_at"] == "2026-12-01T10:00:00Z"
     assert state["postings"][p1["id"]]["closed_at"] is None
 
-    # 10 minutes later (Day 22 10:00Z): JR1 was confirmed open 10 minutes ago and must NOT be closed as stale.
+    # The description fetch leaves the listing-based stale cutoff in place.
     closed = close_stale_postings(state, observed_at="2026-12-22T10:00:00Z")
-    assert p1["id"] not in closed
-    assert state["postings"][p1["id"]]["closed_at"] is None
+    assert closed == [p1["id"]]
+    assert state["postings"][p1["id"]]["closed_at"] == "2026-12-22T10:00:00Z"
 
 
 def test_finding_07_poll_retries_transient_httpx_read_timeout():

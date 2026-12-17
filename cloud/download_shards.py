@@ -72,6 +72,10 @@ def download_shards(workday_urls: str, directory: Path) -> None:
                     raise ValueError("Workday observation is in the future")
                 if not results or any(row["ats"] != "workday" for row in results):
                     raise ValueError("expected only Workday boards")
+                candidate.write_text(json.dumps(
+                    {"schema_version": 1, "observed_at": observed_at, "results": results},
+                    separators=(",", ":"),
+                ) + "\n", encoding="utf-8")
                 candidate.replace(target)
                 seen = candidate_seen
             except (OSError, OverflowError, RecursionError, ValueError, subprocess.CalledProcessError):

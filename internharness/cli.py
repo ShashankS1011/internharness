@@ -103,13 +103,13 @@ def read_shard(path: Path, seen: set[str]) -> tuple[str, list[dict]]:
         if not valid_board_result(row):
             raise ValueError(f"{path}: invalid board result")
         board = row["board"]
-        if "workday_details" in row:
-            details = row["workday_details"]
-            if row["ats"] != "workday" or not row["ok"] or not valid_workday_details(details, board):
-                raise ValueError(f"{path}: invalid Workday details on {board}")
+        details = row.pop("workday_details", None)
+        if row["ats"] == "workday" and row["ok"] and valid_workday_details(details, board):
             detail_count += len(details)
-            if detail_count > MAX_DETAILS_PER_SHARD:
-                raise ValueError(f"{path}: too many Workday details")
+            # The backlog can include postings outside this observation's listing window.
+            usable = {pid: detail for pid, detail in details.items() if detail["outcome"] != "gone"}
+            if usable:
+                row["workday_details"] = usable
         if board in seen:
             raise ValueError(f"{path}: duplicate board {board}")
         seen.add(board)
@@ -120,6 +120,9 @@ def read_shard(path: Path, seen: set[str]) -> tuple[str, list[dict]]:
             if posting["id"] in posting_ids:
                 raise ValueError(f"{path}: duplicate posting {posting['id']}")
             posting_ids.add(posting["id"])
+    if detail_count > MAX_DETAILS_PER_SHARD:
+        for row in data["results"]:
+            row.pop("workday_details", None)
     return utc_string(observed_at), data["results"]
 
 
@@ -266,7 +269,7 @@ def run_enrich(args) -> None:
     save_cache(args.cache, new_cache)
     write_json(args.state, new_state)
     if args.workday_backlog is not None:
-        backlog = build_workday_backlog(new_state, new_cache, observed_at=ts, registry_path=args.registry)
+        backlog = build_workday_backlog(new_state, new_cache, registry_path=args.registry)
         write_json(args.workday_backlog, backlog)
         print(f"Workday detail backlog: queued {len(backlog)} postings")
     if args.feed_dir is not None:

@@ -10,12 +10,12 @@ import boto3
 import httpx
 
 from internharness.cli import now, summarize
-from internharness.enrich import extract_workday_start_date, parse_detail_response
+from internharness.enrich import parse_detail_response
 from internharness.poll import CookieFreeTransport, Network, poll_boards
 from internharness.registry import load_registry, select_boards
 from internharness.state import extract_deep_cursors
 from internharness.workday_details import (
-    BACKLOG_PER_SHARD, MAX_BACKLOG_BYTES, MAX_DETAILS_PER_SHARD, MAX_SHARD_BYTES,
+    BACKLOG_PER_SHARD, MAX_BACKLOG_BYTES, MAX_BACKLOG_ENTRY_BYTES, MAX_DETAILS_PER_SHARD, MAX_SHARD_BYTES,
     WORKDAY_SHARDS, valid_listing_hash, valid_workday_details,
 )
 
@@ -58,7 +58,10 @@ async def fetch_backlog(client):
 
 
 def backlog_target(item, boards):
-    if not isinstance(item, dict) or not valid_listing_hash(item.get("listing_hash")):
+    if (
+        not isinstance(item, dict) or set(item) != {"id", "url", "listing_hash"}
+        or not valid_listing_hash(item["listing_hash"])
+    ):
         return None
     pid, url = item.get("id"), item.get("url")
     if (
@@ -71,7 +74,12 @@ def backlog_target(item, boards):
     board = boards.get(f"{ats}:{board_name}")
     if not board or not posting_key or not url.startswith(f"{board.cxs}/job/"):
         return None
-    parsed = urlsplit(url)
+    try:
+        if len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode()) > MAX_BACKLOG_ENTRY_BYTES:
+            return None
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
     if parsed.query or parsed.fragment or {".", ".."}.intersection(unquote(parsed.path).split("/")):
         return None
     return board
@@ -119,6 +127,7 @@ async def fetch_details(boards, results, remaining_seconds, *, transport=None):
                 continue
             attempted.add(pid)
             statuses: list[int] = []
+            detail = {"outcome": "failed", "listing_hash": item["listing_hash"]}
             try:
                 response = await asyncio.wait_for(
                     network.request_response(
@@ -129,18 +138,16 @@ async def fetch_details(boards, results, remaining_seconds, *, transport=None):
                 status = response.status_code
                 payload = response.json() if status == 200 else None
                 outcome, description = parse_detail_response("workday", status, payload)
+                if outcome == "ok" and description:
+                    enriched = dict(detail, outcome="ok", text=description)
+                    if valid_workday_details({pid: enriched}, board.key):
+                        detail = enriched
             except TimeoutError:
                 timed_out.add(board.host)
-                continue
-            except (httpx.HTTPError, ValueError, RecursionError):
-                continue
+            except (httpx.HTTPError, httpx.InvalidURL, ValueError, RecursionError):
+                pass
             finally:
                 limited[board.host] += statuses.count(429)
-            if outcome == "error":
-                continue
-            detail = {"outcome": outcome, "listing_hash": item["listing_hash"]}
-            if outcome == "ok":
-                detail.update(text=description, start_date=extract_workday_start_date(payload))
             if valid_workday_details({pid: detail}, board.key):
                 successful[board.key].setdefault("workday_details", {})[pid] = detail
 

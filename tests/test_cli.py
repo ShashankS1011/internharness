@@ -300,6 +300,10 @@ def test_workday_merge_enrich_handoff_queues_tags_and_guards_closure(tmp_path, m
     assert [row["id"] for row in queued] == [job["id"] for job in (open_job, changed_job, gone_job, seen_job)]
     assert queued[0] == {"id": open_job["id"], "url": f"{wd_host}/wday/cxs/acme/Careers/job/open",
                          "listing_hash": listing_hash(open_job)}
+    prior = json.loads(state.read_text())
+    # A legacy closure-check timestamp must never block a matching description.
+    prior["postings"][open_job["id"]]["detail_checked_at"] = "2026-12-17T09:00:00Z"
+    cli.write_json(state, prior)
 
     lambda_details = {
         item["id"]: {"outcome": "gone", "listing_hash": item["listing_hash"]} for item in queued
@@ -308,17 +312,25 @@ def test_workday_merge_enrich_handoff_queues_tags_and_guards_closure(tmp_path, m
         outcome="ok", text="Spring 2027 internship. We will not sponsor visas.", start_date="2026-12-01",
     )
     lambda_details[changed_job["id"]].update(outcome="ok", text="Old listing", start_date=None)
+    lambda_details[seen_job["id"]]["outcome"] = "failed"
     observed = "2026-12-17T08:00:00.000000Z"
-    write_shard(observed, [open_job, seen_job, dict(changed_job, title="Updated title")], lambda_details)
+    write_shard(observed, [seen_job, dict(changed_job, title="Updated title")], lambda_details)
     assert cli.main(merge_args) == cli.main(enrich_args) == 0
     records = json.loads(state.read_text())["postings"]
     assert records[open_job["id"]]["tags"]["sponsorship"]["v"] == "not_offered"
-    assert records[open_job["id"]]["detail_published_at"] == "2026-12-01"
+    assert records[open_job["id"]]["posting"]["ats_published_at"] == open_job["ats_published_at"]
+    assert records[open_job["id"]]["last_seen_at"] == "2026-12-17T07:30:00.000000Z"
+    assert records[open_job["id"]]["closed_at"] is None
     assert load_cache(cache)[open_job["id"]]["fetched_at"] == observed
-    assert records[gone_job["id"]]["closed_at"] == observed
+    assert records[gone_job["id"]]["closed_at"] is None
+    assert "detail_attempts" not in records[gone_job["id"]]
     assert records[seen_job["id"]]["closed_at"] is None
+    assert records[seen_job["id"]]["detail_attempts"] == 1
+    assert records[seen_job["id"]]["last_detail_attempt_at"] == observed
     assert records[changed_job["id"]]["tag_status"] == "pending"
-    assert [row["id"] for row in json.loads(backlog.read_text())] == [changed_job["id"], seen_job["id"]]
+    assert [row["id"] for row in json.loads(backlog.read_text())] == [
+        changed_job["id"], gone_job["id"], seen_job["id"],
+    ]
     assert cli.main(merge_args) == 0
     assert json.loads(details.read_text()) == {}
     assert calls == ["https://boards-api.greenhouse.io/v1/boards/geniussports/jobs?content=true"]
@@ -343,7 +355,7 @@ def test_workday_backlog_caps_each_host_and_shard(monkeypatch):
         for board in boards
     ]
     state = apply_poll(empty_state(), rows, observed_at=observed)
-    backlog = enrich.build_workday_backlog(state, {}, observed_at=observed)
+    backlog = enrich.build_workday_backlog(state, {})
     ids = [item["id"] for item in backlog]
     assert len(ids) == 120
     assert ids == sorted(ids)

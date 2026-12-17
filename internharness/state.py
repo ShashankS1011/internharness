@@ -47,6 +47,8 @@ def _parse_ts(value: str) -> datetime:
 def _last_confirmed_open(rec: dict) -> datetime:
     """Most recent timestamp confirming an active posting is open (poll or detail check)."""
     last_seen = _parse_ts(rec["last_seen_at"])
+    if rec["board"].startswith("workday:"):
+        return last_seen
     detail_checked = rec.get("detail_checked_at")
     if detail_checked:
         checked_dt = _parse_ts(detail_checked)
@@ -121,7 +123,7 @@ def apply_poll(
                     del active[pid]
             else:
                 # Incomplete boards never increment missing_count; unseen postings
-                # close via detail check or after STALE_DAYS without live confirmation.
+                # close after STALE_DAYS without live confirmation.
                 if observed - _last_confirmed_open(rec) >= stale_cutoff:
                     rec["closed_at"] = observed_at
                     del active[pid]
@@ -171,6 +173,9 @@ def apply_poll(
                 elif incoming_pub is None and rec.get("seed_published_at"):
                     row_copy["ats_published_at"] = rec["seed_published_at"]
                 lhash = listing_hash(row_copy)
+                if reopened or lhash != rec.get("listing_hash"):
+                    rec.pop("detail_attempts", None)
+                    rec.pop("last_detail_attempt_at", None)
                 rec.update(
                     posting=row_copy,
                     last_seen_at=observed_at,

@@ -14,19 +14,24 @@ retries with the fast shard. Workday enrichment, stale closures during
 enrichment, and cache pruning are scoped to boards advanced by the merge.
 
 The workflow commits `state/workday_backlog.json` to the data branch after
-enrichment. It queues up to 100 pending postings per shard and 20 per host,
-oldest first. Lambda reads the public backlog after each listing poll and makes
-up to 40 detail checks for successfully polled boards within a 25-second window
+enrichment. It queues postings that need a description, up to 100 per shard and
+20 per host. It sorts by fewest failed attempts, then oldest last attempt
+(first seen for untried postings). After five failures it stops queueing that
+listing. A changed listing or one reopened by a poll gets a fresh budget.
+Lambda reads the public backlog after each listing poll and makes
+up to 40 detail requests for successfully polled boards within a 25-second window
 that includes the backlog download. It leaves 45 seconds for the shard write
 and stops requesting a tenant host after two detail HTTP 429s. Missing or
 unavailable backlogs leave listing polls usable.
 
-GitHub enriches Workday postings with details from the validated shards. A
-detail must match the current listing hash and the board's new observation.
-A gone result can close only a posting unseen on that incomplete board and
-eligible for a detail closure check. The workflow fetches other ATS details
-as before. The local enrich command can still fetch Workday directly when
-invoked without `--workday-details`.
+GitHub fills descriptions and tags for open Workday postings using details that
+match the current listing hash and the board's new observation. Unavailable
+responses count as failed description attempts. Workday lifecycle follows the
+listing polls, with closure after two complete-board misses or under the
+21-day stale rule. Malformed or oversized optional details are dropped while
+the listing results are kept. The workflow fetches other ATS details as before.
+The local enrich command can still fetch Workday directly when invoked without
+`--workday-details`.
 
 ## Deploy and rotate the token
 

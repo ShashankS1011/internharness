@@ -104,10 +104,14 @@ def test_worker_details_only_fetch_its_successful_boards_and_stop_repeated_429()
         {"id": f"{board.key}:{key}", "url": f"{board.cxs}/job/{key}", "listing_hash": "a" * 64}
         for board, key in (
             (limited, "first"), (limited, "skipped"), (outside, "foreign"),
-            (failed, "skipped"), (healthy, "open"), (healthy, "gone"),
+            (failed, "skipped"), (healthy, "open"), (healthy, "gone"), (healthy, "expired"),
+            (healthy, "closure-message"), (healthy, "empty"),
         )
     ]
-    backlog.insert(0, dict(backlog[4], url="https://example.test/job/injected"))
+    backlog[:0] = [
+        dict(backlog[4], url="https://example.test/job/injected"),
+        dict(backlog[4], url=f"{healthy.cxs}/job/" + "x" * worker.MAX_BACKLOG_ENTRY_BYTES),
+    ]
     requested = []
 
     def respond(request):
@@ -119,6 +123,12 @@ def test_worker_details_only_fetch_its_successful_boards_and_stop_repeated_429()
             return httpx.Response(429, headers={"Retry-After": "0"})
         if url.endswith("/gone"):
             return httpx.Response(404)
+        if url.endswith("/expired"):
+            return httpx.Response(410)
+        if url.endswith("/closure-message"):
+            return httpx.Response(200, json={"message": "This job is no longer available."})
+        if url.endswith("/empty"):
+            return httpx.Response(200, json={"jobPostingInfo": {}})
         return httpx.Response(200, json={
             "jobPostingInfo": {"jobDescription": "<p>Requires Python</p>", "startDate": "2026-12-17"},
         })
@@ -127,14 +137,21 @@ def test_worker_details_only_fetch_its_successful_boards_and_stop_repeated_429()
         [limited, healthy, failed], results, lambda: 10, transport=httpx.MockTransport(respond),
     ))
     assert requested == [f"{limited.cxs}/job/first"] * 2 + [
-        f"{healthy.cxs}/job/open", f"{healthy.cxs}/job/gone",
+        f"{healthy.cxs}/job/open", f"{healthy.cxs}/job/gone", f"{healthy.cxs}/job/expired",
+        f"{healthy.cxs}/job/closure-message", f"{healthy.cxs}/job/empty",
     ]
-    assert "workday_details" not in results[0] and "workday_details" not in results[2]
+    assert results[0]["workday_details"] == {
+        f"{limited.key}:first": {"outcome": "failed", "listing_hash": "a" * 64},
+    }
+    assert "workday_details" not in results[2]
     assert results[1]["workday_details"] == {
         f"{healthy.key}:open": {
-            "outcome": "ok", "listing_hash": "a" * 64, "text": "Requires Python", "start_date": "2026-12-17",
+            "outcome": "ok", "listing_hash": "a" * 64, "text": "Requires Python",
         },
-        f"{healthy.key}:gone": {"outcome": "gone", "listing_hash": "a" * 64},
+        f"{healthy.key}:gone": {"outcome": "failed", "listing_hash": "a" * 64},
+        f"{healthy.key}:expired": {"outcome": "failed", "listing_hash": "a" * 64},
+        f"{healthy.key}:closure-message": {"outcome": "failed", "listing_hash": "a" * 64},
+        f"{healthy.key}:empty": {"outcome": "failed", "listing_hash": "a" * 64},
     }
 
 
@@ -163,7 +180,10 @@ def test_worker_details_cancel_at_budget_and_skip_at_write_reserve(backlog_statu
     asyncio.run(worker.fetch_details([board], results, lambda: 0.05, transport=transport))
     assert requested == [worker.BACKLOG_URL] + ([f"{board.cxs}/job/slow"] if backlog_status == 200 else [])
     assert bool(cancelled) == (backlog_status == 200)
-    assert "workday_details" not in results[0]
+    assert results[0].get("workday_details", {}) == (
+        {f"{board.key}:slow": {"outcome": "failed", "listing_hash": "a" * 64}}
+        if backlog_status == 200 else {}
+    )
 
 
 def mock_dispatch(monkeypatch, clients, *, token=" ghp_fake-test-token\n", pending=None):

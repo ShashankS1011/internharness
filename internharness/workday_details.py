@@ -19,7 +19,7 @@ def valid_listing_hash(value: object) -> bool:
 
 
 def valid_workday_details(details: object, board: str) -> bool:
-    if not isinstance(details, dict) or len(details) > MAX_DETAILS_PER_SHARD:
+    if not isinstance(details, dict) or len(details) > MAX_DETAILS_PER_SHARD or board.count(":") != 1:
         return False
     for pid, detail in details.items():
         if (
@@ -29,20 +29,28 @@ def valid_workday_details(details: object, board: str) -> bool:
             or not isinstance(detail, dict) or not valid_listing_hash(detail.get("listing_hash"))
         ):
             return False
-        if detail.get("outcome") == "gone":
+        if detail.get("outcome") in ("failed", "gone"):
             if set(detail) != {"outcome", "listing_hash"}:
                 return False
         elif detail.get("outcome") == "ok":
             if (
-                set(detail) != {"outcome", "listing_hash", "text", "start_date"}
+                detail.keys() - {"start_date"} != {"outcome", "listing_hash", "text"}
                 or not isinstance(detail["text"], str) or len(detail["text"]) > MAX_DESCRIPTION_CHARS
                 or re.search(r"[\ud800-\udfff]", detail["text"])
-                or (detail["start_date"] is not None and (
-                    not isinstance(detail["start_date"], str)
-                    or not detail["start_date"] or timestamp(detail["start_date"]) != detail["start_date"]
-                ))
+                or not _valid_legacy_start_date(detail.get("start_date"))
             ):
                 return False
         else:
             return False
     return True
+
+
+def _valid_legacy_start_date(value: object) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, str) or len(value) > 32:
+        return False
+    try:
+        return timestamp(value) == value
+    except OverflowError:
+        return False

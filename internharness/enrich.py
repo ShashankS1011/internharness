@@ -35,6 +35,7 @@ from .workday_details import BACKLOG_PER_HOST, BACKLOG_PER_SHARD, MAX_BACKLOG_EN
 
 DETAIL_BUDGET_PER_HOST = 150
 DETAIL_CLOSURE_RECHECK_HOURS = 6
+MAX_WORKDAY_DETAIL_ATTEMPTS = 5
 CACHE_RETENTION_DAYS = 90
 BATCH_ATS = frozenset({"greenhouse", "lever", "ashby"})
 
@@ -371,9 +372,8 @@ def _needs_detail_closure(rec: dict, board: dict, now_dt: datetime) -> bool:
     )
 
 
-def build_workday_backlog(state: dict, cache: dict, *, observed_at: str, registry_path=None) -> list[dict]:
+def build_workday_backlog(state: dict, cache: dict, *, registry_path=None) -> list[dict]:
     boards = {board.key: board for board in load_registry(registry_path) if board.ats == "workday"}
-    now_dt = _parse_ts(observed_at)
     candidates = []
     for pid, rec in state["postings"].items():
         board = boards.get(rec["board"])
@@ -382,14 +382,15 @@ def build_workday_backlog(state: dict, cache: dict, *, observed_at: str, registr
         posting = rec["posting"]
         lhash = rec.get("listing_hash") or listing_hash(posting)
         needs_desc = pid not in cache or rec.get("enriched_listing_hash") != lhash
-        if needs_desc or _needs_detail_closure(rec, state["boards"].get(board.key, {}), now_dt):
-            priority = rec["first_seen_at"] if needs_desc else (rec.get("detail_checked_at") or rec["last_seen_at"])
-            candidates.append((priority, pid, board, posting, lhash))
+        attempts = rec.get("detail_attempts", 0)
+        if needs_desc and attempts < MAX_WORKDAY_DETAIL_ATTEMPTS:
+            age = _parse_ts(rec.get("last_detail_attempt_at") or rec["first_seen_at"])
+            candidates.append((attempts, age, pid, board, posting, lhash))
 
     backlog = []
     counts: dict[int, int] = defaultdict(int)
     by_host: dict[str, int] = defaultdict(int)
-    for _, pid, board, posting, lhash in sorted(candidates, key=lambda entry: entry[:2]):
+    for _, _, pid, board, posting, lhash in sorted(candidates, key=lambda entry: entry[:3]):
         shard = shard_index(board, WORKDAY_SHARDS)
         # Keep a slow or rate-limited tenant from filling its shard's backlog.
         if counts[shard] >= BACKLOG_PER_SHARD or by_host[board.host] >= BACKLOG_PER_HOST:
@@ -416,7 +417,34 @@ def _cache_detail(rec: dict, cache: dict, pid: str, text: str, start_date: str |
         cache[pid] = {"id": pid, "sha256": sha, "fetched_at": fetched_at, "text": text}
     lhash = rec.get("listing_hash") or listing_hash(rec["posting"])
     _apply_tags_to_record(rec, text, sha=sha, lhash=lhash, timestamp=fetched_at)
-    rec["detail_checked_at"] = fetched_at
+    if rec["posting"]["ats"] != "workday":
+        rec["detail_checked_at"] = fetched_at
+
+
+def _ingest_workday_details(postings, boards, cache, details) -> int:
+    fetched = 0
+    for pid, detail in details.items():
+        rec = postings.get(pid)
+        if rec is None or rec.get("closed_at") or rec["posting"]["ats"] != "workday":
+            continue
+        observed_at = detail["observed_at"]
+        lhash = rec.get("listing_hash") or listing_hash(rec["posting"])
+        if (
+            detail["listing_hash"] != lhash
+            or observed_at != boards.get(rec["board"], {}).get("last_success_at")
+        ):
+            continue
+        if detail["outcome"] == "ok":
+            _cache_detail(rec, cache, pid, detail["text"], None, observed_at)
+            rec.pop("detail_attempts", None)
+            rec.pop("last_detail_attempt_at", None)
+            fetched += 1
+        elif detail["outcome"] == "failed":
+            last_attempt = rec.get("last_detail_attempt_at")
+            if not last_attempt or _parse_ts(observed_at) > _parse_ts(last_attempt):
+                rec["detail_attempts"] = min(MAX_WORKDAY_DETAIL_ATTEMPTS, rec.get("detail_attempts", 0) + 1)
+                rec["last_detail_attempt_at"] = observed_at
+    return fetched
 
 
 async def enrich_state(
@@ -454,13 +482,12 @@ async def enrich_state(
             pid: rec for pid, rec in all_postings.items()
             if rec["posting"]["ats"] != "workday" or rec["board"] in workday_boards
         }
+    fetched_from_workday = _ingest_workday_details(postings_state, boards_state, out_cache, workday_details or {})
     closed_stale = close_stale_postings(
         {"boards": boards_state, "postings": postings_state}, observed_at=now_ts
     )
     now_dt = _parse_ts(now_ts)
     tagged_from_cache = 0
-    fetched_from_workday = 0
-    closed_from_workday = 0
     batch_work: dict[str, list[tuple[str, str, bool]]] = defaultdict(list)
     detail_work: list[tuple[str, str, bool, bool]] = []
 
@@ -472,29 +499,9 @@ async def enrich_state(
         rec["listing_hash"] = lhash
 
         board_key = rec["board"]
-        board_info = boards_state.get(board_key, {})
-        is_unseen_incomplete = _needs_detail_closure(rec, board_info, now_dt)
-
-        if posting["ats"] == "workday" and workday_details is not None:
-            detail = workday_details.get(pid)
-            if (
-                detail and detail["listing_hash"] == lhash
-                and detail["observed_at"] == board_info.get("last_success_at")
-                and (
-                    not rec.get("detail_checked_at")
-                    or _parse_ts(detail["observed_at"]) > _parse_ts(rec["detail_checked_at"])
-                )
-            ):
-                checked_at = detail["observed_at"]
-                if detail["outcome"] == "ok":
-                    _cache_detail(rec, out_cache, pid, detail["text"], detail["start_date"], checked_at)
-                    fetched_from_workday += 1
-                    continue
-                if _needs_detail_closure(rec, board_info, _parse_ts(checked_at)) and close_posting(
-                    out_state, pid, closed_at=checked_at,
-                ):
-                    closed_from_workday += 1
-                    continue
+        is_unseen_incomplete = posting["ats"] != "workday" and _needs_detail_closure(
+            rec, boards_state.get(board_key, {}), now_dt,
+        )
 
         listing_changed = rec.get("enriched_listing_hash") != lhash
         cached = out_cache.get(pid)
@@ -564,7 +571,7 @@ async def enrich_state(
         "fetched": fetched_from_workday,
         "tagged_from_cache": tagged_from_cache,
         "tagged": fetched_from_workday,
-        "closed_by_detail": closed_from_workday,
+        "closed_by_detail": 0,
         "closed_stale": len(closed_stale),
         "errors": 0,
         "backlog_remaining": backlog_remaining,
