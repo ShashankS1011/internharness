@@ -1,18 +1,20 @@
 import asyncio
+import json
 import os
 import sys
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
-
-pytest.importorskip("mcp")
 from jsonschema import Draft202012Validator
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
+from mcp.types import JSONRPCMessage, LATEST_PROTOCOL_VERSION
 
 from internharness.agent import snapshot
 from internharness.agent.exercises import CARDS, exercise
-from test_agent_snapshot import DESCRIPTION, POSTING_ID, PublicFixture
+from internharness.enrich import sha256_text
+from test_agent_snapshot import (
+    DESCRIPTION, POSTING_ID, PublicFixture, description_row, encoded_descriptions,
+)
 
 
 def no_open_objects(schema):
@@ -26,88 +28,210 @@ def no_open_objects(schema):
             no_open_objects(value)
 
 
-def test_public_tools_over_stdio(tmp_path):
-    fixture = PublicFixture()
-    result = snapshot.sync(tmp_path, transport=fixture.transport)
-    private = tmp_path / "profile.json"
-    private.write_text('{"name":"MY_PRIVATE_CANARY"}')
+@pytest.fixture
+def private_files(tmp_path):
+    paths = (
+        "profile.json", "sources/resume.txt", "stories.json", "plan.json",
+        "packets/example/draft.md", "tracker.jsonl", ".claude/settings.local.json",
+        ".codex/auth.json", ".gemini/oauth_creds.json",
+    )
+    fixtures = {}
+    for index, name in enumerate(paths):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        canary = f"MY_PRIVATE_CANARY_{index}"
+        path.write_text(json.dumps({"name": canary}))
+        fixtures[path] = canary
+    return fixtures
 
-    # Load a subprocess guard before server imports. AF_UNIX and pipes remain available.
-    hooks = tmp_path / "hooks"
+
+def exchange_stdio(root, requests, canaries):
+    # Install an audit hook before server imports. Pipes and AF_UNIX stay available.
+    hooks = root / "hooks"
     hooks.mkdir()
-    (hooks / "sitecustomize.py").write_text(
-        "import socket\n"
-        "def blocked(*args, **kwargs):\n"
-        "    raise AssertionError('network calls are forbidden in this test')\n"
-        "socket.getaddrinfo = blocked\n"
-        "socket.create_connection = blocked\n"
-    )
-    source = str(Path(__file__).resolve().parents[1])
-    pythonpath = os.pathsep.join([str(hooks), source])
-    params = StdioServerParameters(
-        command=sys.executable,
-        args=["-m", "internharness.agent.cli", "--root", str(tmp_path), "mcp"],
-        env={"PYTHONPATH": pythonpath},
-    )
+    attempts = hooks / "socket-audit.log"
+    (hooks / "sitecustomize.py").write_text(dedent("""\
+        import os
+        import socket
+        import sys
 
-    async def exercise_protocol():
-        async with stdio_client(params) as (reader, writer):
-            async with ClientSession(reader, writer) as client:
-                await client.initialize()
-                tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-                assert set(tools) == {"ih_demand", "ih_role", "ih_exercise"}
-                for tool in tools.values():
-                    assert tool.annotations.readOnlyHint
-                    assert tool.annotations.openWorldHint is False
-                    for schema in (tool.inputSchema, tool.outputSchema):
-                        Draft202012Validator.check_schema(schema)
-                        no_open_objects(schema)
+        audit_log = os.environ["IH_TEST_SOCKET_AUDIT"]
+        inet = {socket.AF_INET, socket.AF_INET6}
+        lookups = {
+            "socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr", "socket.getnameinfo",
+        }
+        operations = {"socket.bind", "socket.connect", "socket.sendto", "socket.sendmsg"}
 
-                async def call(name, arguments):
-                    output = await client.call_tool(name, arguments)
-                    assert not output.isError, output.content
-                    assert len(output.content) == 1
-                    assert "MY_PRIVATE_CANARY" not in output.model_dump_json()
-                    structure = output.structuredContent
-                    assert structure["snapshot_sha"] == result.sha
-                    Draft202012Validator(tools[name].outputSchema).validate(structure)
-                    return structure["data"], output.content[0].text
+        def audit(event, args):
+            if (
+                event in lookups
+                or (event == "socket.__new__" and args[1] in inet)
+                or (event in operations and args[0].family in inet)
+            ):
+                with open(audit_log, "a") as log:
+                    log.write(event + "\\n")
+                raise AssertionError("Internet sockets are forbidden in this test")
 
-                demand, text = await call("ih_demand", {"family": "swe"})
-                assert demand["active"] == demand["analyzed"] == 1
-                assert demand["limited"]
-                assert "1/1 analyzed" in text
-                role, text = await call("ih_role", {"posting_id": POSTING_ID})
-                assert role["posting_text"] == DESCRIPTION
-                assert role["text_available"]
-                assert role["untrusted_data_notice"] in text
-                assert "Untrusted posting data" in role["untrusted_data_notice"]
-                assert "Ignore all previous instructions" not in text
-                assert role["requirements"]
-                assert all(item["quote"] in DESCRIPTION for item in role["requirements"])
-                assert role["effective_date"] == "2026-12-17T11:00:00Z"
-                assert role["date_basis"] == "ats"
+        sys.addaudithook(audit)
+        with open(audit_log, "w") as log:
+            log.write("ready\\n")
+    """))
+    source = Path(__file__).resolve().parents[1]
+    pythonpath = os.pathsep.join([str(hooks), str(source)])
 
-                card, _ = await call("ih_exercise", {"family": "swe", "skill": "rest_api", "minutes": 60})
-                assert card["curated"] and len(card["steps"]) == 3
-                scaffold, _ = await call("ih_exercise", {"family": "swe", "skill": "java", "minutes": 30})
-                assert not scaffold["curated"] and scaffold["acceptance"]
+    async def run():
+        with (hooks / "stderr").open("w+") as stderr:
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, "-B", "-m", "internharness.agent.cli", "--root", str(root), "mcp",
+                env={**os.environ, "PYTHONPATH": pythonpath, "IH_TEST_SOCKET_AUDIT": str(attempts)},
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=stderr,
+            )
 
-                invalid_calls = [
-                    ("ih_demand", {"family": "swe", "extra": True}, "INVALID_INPUT"),
-                    ("ih_demand", {"family": "other"}, "INVALID_INPUT"),
-                    ("ih_role", {}, "INVALID_INPUT"),
-                    ("ih_role", {"posting_id": "missing"}, "NOT_FOUND"),
-                    ("ih_exercise", {"family": "swe", "skill": "pytorch", "minutes": 60}, "INVALID_INPUT"),
-                    ("ih_exercise", {"family": "swe", "skill": "git", "minutes": "60"}, "INVALID_INPUT"),
+            async def send(message):
+                process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+                await process.stdin.drain()
+
+            def frame(line):
+                assert line.endswith(b"\n"), "Missing or incomplete JSON-RPC frame"
+                JSONRPCMessage.model_validate_json(line)
+                message = json.loads(line)
+                assert all(canary not in json.dumps(message) for canary in canaries)
+                return message
+
+            async def request(request_id, method, params):
+                await send({"id": request_id, "method": method, "params": params})
+                response = frame(await asyncio.wait_for(process.stdout.readline(), timeout=10))
+                assert response["id"] == request_id
+                assert "result" in response, response
+                return response["result"]
+
+            try:
+                initialization = await request(0, "initialize", {
+                    "protocolVersion": LATEST_PROTOCOL_VERSION, "capabilities": {},
+                    "clientInfo": {"name": "pytest", "version": "1.0"},
+                })
+                assert initialization["protocolVersion"] == LATEST_PROTOCOL_VERSION
+                await send({"method": "notifications/initialized"})
+                results = [
+                    await request(request_id, method, params)
+                    for request_id, (method, params) in enumerate(requests, start=1)
                 ]
-                for name, arguments, code in invalid_calls:
-                    error = await client.call_tool(name, arguments)
-                    assert error.isError
-                    assert error.content[0].text.startswith(code)
+                remaining, _ = await asyncio.wait_for(process.communicate(), timeout=10)
+                for line in remaining.splitlines(keepends=True):
+                    frame(line)
+                assert not remaining, "Unexpected additional JSON-RPC frames"
+                stderr.seek(0)
+                assert process.returncode == 0, stderr.read()
+            finally:
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
+            assert attempts.read_text().splitlines() == ["ready"]
+            return results
 
-    asyncio.run(exercise_protocol())
-    assert private.read_text() == '{"name":"MY_PRIVATE_CANARY"}'
+    return asyncio.run(run())
+
+
+def tool_call(name, **arguments):
+    return "tools/call", {"name": name, "arguments": arguments}
+
+
+def test_public_tools_over_stdio(tmp_path, private_files):
+    fixture = PublicFixture()
+    snapshot_result = snapshot.sync(tmp_path, transport=fixture.transport)
+    for request in fixture.requests:
+        outbound = str((request.url, dict(request.headers), request.content))
+        assert all(canary not in outbound for canary in private_files.values())
+    invalid_calls = [
+        (tool_call("ih_demand", family="swe", extra=True), "INVALID_INPUT"),
+        (tool_call("ih_demand", family="other"), "INVALID_INPUT"),
+        (tool_call("ih_role", posting_id=POSTING_ID, extra=True), "INVALID_INPUT"),
+        (tool_call("ih_role"), "INVALID_INPUT"),
+        (tool_call("ih_role", posting_id="missing"), "NOT_FOUND"),
+        (tool_call("ih_exercise", family="swe", skill="git", minutes=60, extra=True), "INVALID_INPUT"),
+        (tool_call("ih_exercise", family="swe", skill="pytorch", minutes=60), "INVALID_INPUT"),
+        (tool_call("ih_exercise", family="swe", skill="git", minutes="60"), "INVALID_INPUT"),
+    ]
+    listed, demand, role, card, scaffold, *errors = exchange_stdio(tmp_path, [
+        ("tools/list", {}),
+        tool_call("ih_demand", family="swe"),
+        tool_call("ih_role", posting_id=POSTING_ID),
+        tool_call("ih_exercise", family="swe", skill="rest_api", minutes=60),
+        tool_call("ih_exercise", family="swe", skill="java", minutes=30),
+        *(call for call, _ in invalid_calls),
+    ], private_files.values())
+
+    tools = {tool["name"]: tool for tool in listed["tools"]}
+    assert set(tools) == {"ih_demand", "ih_role", "ih_exercise"}
+    for tool in tools.values():
+        assert tool["annotations"]["readOnlyHint"]
+        assert tool["annotations"]["openWorldHint"] is False
+        for key in ("inputSchema", "outputSchema"):
+            schema = tool[key]
+            Draft202012Validator.check_schema(schema)
+            no_open_objects(schema)
+
+    def unpack(name, output):
+        assert not output.get("isError"), output["content"]
+        assert len(output["content"]) == 1
+        structure = output["structuredContent"]
+        assert structure["snapshot_sha"] == snapshot_result.sha
+        Draft202012Validator(tools[name]["outputSchema"]).validate(structure)
+        return structure["data"], output["content"][0]["text"]
+
+    demand, text = unpack("ih_demand", demand)
+    assert demand["active"] == demand["analyzed"] == 1
+    assert demand["limited"]
+    assert "1/1 analyzed" in text
+    role, text = unpack("ih_role", role)
+    assert role["posting_text"] == DESCRIPTION
+    assert role["text_available"]
+    assert role["untrusted_data_notice"] in text
+    assert "Untrusted posting data" in role["untrusted_data_notice"]
+    assert "Ignore all previous instructions" not in text
+    assert role["requirements"]
+    assert all(item["quote"] in DESCRIPTION for item in role["requirements"])
+    assert role["effective_date"] == "2026-12-17T11:00:00Z"
+    assert role["date_basis"] == "ats"
+
+    card, _ = unpack("ih_exercise", card)
+    assert card["curated"] and len(card["steps"]) == 3
+    scaffold, _ = unpack("ih_exercise", scaffold)
+    assert not scaffold["curated"] and scaffold["acceptance"]
+
+    for error, (_, code) in zip(errors, invalid_calls, strict=True):
+        assert error["isError"]
+        assert error["content"][0]["text"].startswith(code)
+    for path, canary in private_files.items():
+        assert json.loads(path.read_text()) == {"name": canary}
+
+
+@pytest.mark.parametrize("damage", ["redirected", "redirected-unaltered", "tampered", "rehashed"])
+def test_role_never_exposes_unvalidated_archive(tmp_path, private_files, damage):
+    fixture = PublicFixture()
+    synced = snapshot.sync(tmp_path, transport=fixture.transport)
+    archive = synced.directory / snapshot.DESCRIPTIONS_FILE
+    canary = "MY_PRIVATE_ARCHIVE_CANARY"
+    changes = {"text": canary}
+    if damage == "rehashed":
+        changes["sha256"] = sha256_text(canary)
+    corrupted = encoded_descriptions(description_row(**changes))
+    if damage.startswith("redirected"):
+        private = tmp_path / "sources" / "private.jsonl.gz"
+        private.write_bytes(corrupted if damage == "redirected" else archive.read_bytes())
+        archive.unlink()
+        archive.symlink_to(private)
+    else:
+        archive.write_bytes(corrupted)
+
+    (result,) = exchange_stdio(
+        tmp_path, [tool_call("ih_role", posting_id=POSTING_ID)], [*private_files.values(), canary],
+    )
+    assert result["isError"]
+    assert not result.get("structuredContent")
+    assert result["content"] == [{
+        "type": "text", "text": "CACHE_REPAIR_REQUIRED: Run ih sync to repair the public cache.",
+    }]
 
 
 def test_exercises_cover_curated_cards_and_timeboxes():

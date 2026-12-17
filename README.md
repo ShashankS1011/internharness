@@ -58,7 +58,7 @@ Requires Python 3.11+.
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -e ".[test]"
+pip install -e ".[agent,test]"
 ```
 
 Poll one or more boards, merge into local state, and enrich descriptions:
@@ -83,10 +83,10 @@ Preview the static site locally (a sample dev feed is bundled at `site/feed/v1.j
 python -m http.server -d site 8000
 ```
 
-Run tests:
+Run the full test suite, including the MCP adapter and privacy checks:
 
 ```bash
-pytest
+python -m pytest --fail-on-skip
 node --test site/lib.test.mjs
 ```
 
