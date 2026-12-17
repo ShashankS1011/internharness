@@ -4,6 +4,7 @@ import pytest
 
 from internharness.agent.demand import build_index
 from internharness.agent.matching import effective_date, match
+from internharness.agent.server import _compact_match_entry, _format_compact_match
 from internharness.enrich import sha256_text
 from internharness.tags import MAX_EV_CHARS
 from test_agent_snapshot import posting
@@ -198,3 +199,21 @@ def test_freshness_known_dates_and_deterministic_ties():
     ]
     assert result["queue"][-1]["score"] is None
     assert result == match(CachedFixture(rows[::-1], descriptions), {}, [story("python", "sql")], family="swe")
+
+
+def test_match_explains_implied_and_partial_skill_coverage():
+    snapshot = CachedFixture([row("graph")], {
+        "graph": "Qualifications\nExperience with deep learning.\n"
+                 "Experience with TensorFlow or JAX.\nExperience with Docker.",
+    })
+    (item,) = match(snapshot, {"target_family": "swe"}, [
+        story("pytorch"), story("docker", status="pending"),
+    ])["queue"]
+    assert item["covered_core"] == 1
+    assert item["total_core"] == 3
+    assert item["score"] == 50
+    assert item["matched_skills"] == ["deep_learning"]
+    assert item["missing_skills"] == ["docker", "jax", "tensorflow"]
+    assert "deep_learning covered via pytorch" in item["fit_basis"]
+    assert item["fit_basis"].count("partial credit via pytorch") == 1
+    assert "covered via pytorch" in _format_compact_match([_compact_match_entry(item)], 0)

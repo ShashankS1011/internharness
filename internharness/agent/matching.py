@@ -1,14 +1,18 @@
 """Rank local snapshot postings against confirmed applicant evidence."""
 
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from fractions import Fraction
+from math import fsum
 import re
 
 from ..tags import DEGREE_VALUES, MAX_EV_CHARS
 from .demand import FAMILIES, safe_url
 from .eligibility import CITIZENSHIP_VALUES, GATES, validate_eligibility
+from .rank_model import ACTIVE_WEIGHTS
 from .restrictions import CITIZEN_OR_PR, evaluate_restrictions
+from .skill_graph import skill_coverage
 from .snapshot import parse_time
 
 OUTCOME_ORDER = {
@@ -150,22 +154,48 @@ def _eligibility(row, eligibility, restrictions=()):
     return "passes_selected_checks", evidence
 
 
+@dataclass
+class Coverage:
+    total: int
+    covered: int
+    partial: Fraction
+    matched: set[str]
+    missing: set[str]
+    notes: list[str]
+
+    @property
+    def credit(self):
+        return self.covered + self.partial
+
+
 def _coverage(evidence, skills, kind):
     grouped = defaultdict(set)
     for item in evidence:
         if item["kind"] == kind:
             grouped[item["group_id"]].add(item["skill"])
-    supported = set()
-    missing = set()
-    covered = 0
+    result = Coverage(len(grouped), 0, Fraction(0), set(), set(), [])
     for group in grouped.values():
-        hits = skills & group
-        if hits:
-            supported.update(hits)
-            covered += 1
+        hits = {skill: skills[skill] for skill in sorted(group) if skill in skills}
+        if not hits:
+            result.missing.update(group)
+            continue
+        best = max(credit for credit, _, _ in hits.values())
+        if best == 1:
+            result.covered += 1
         else:
-            missing.update(group)
-    return covered, len(grouped), supported, missing
+            result.partial += best
+            result.missing.update(group)
+        for skill, (credit, method, source) in hits.items():
+            if credit != best:
+                continue
+            if credit == 1:
+                result.matched.add(skill)
+            if method == "implied":
+                result.notes.append(f"{skill} covered via {source}")
+            elif method == "related":
+                result.notes.append(f"{skill} partial credit via {source}")
+                break  # One related skill earns partial credit for this group.
+    return result
 
 
 def _date_value(effective):
@@ -181,7 +211,7 @@ def _fit_score(covered, total, fb_matched_count, fb_missing_count):
     if total > 0:
         # Beta(0.5, 2.0) posterior mean: 2/3 (5/11=0.455) > 1/1 (3/7=0.429), 0/1 (1/7) > 0/2 (1/9).
         fit = Fraction(2 * covered + 1, 2 * total + 5)
-        return fit, "core_shrinkage", f"core {covered}/{total} (shrunk {float(fit):.2f})"
+        return fit, "core_shrinkage", f"core {float(covered):g}/{total} (shrunk {float(fit):.2f})"
     if fb_matched_count or fb_missing_count:
         net = fb_matched_count - fb_missing_count
         fit = Fraction(1, 2) * Fraction(net, abs(net) + 4) + Fraction(1, 5)
@@ -193,6 +223,58 @@ def _fit_score(covered, total, fb_matched_count, fb_missing_count):
     return Fraction(3, 25), "insufficient_text", "insufficient text (0/0)"
 
 
+@dataclass
+class Candidate:
+    item: dict
+    fit: Fraction
+    core: Coverage
+    preferred_rate: Fraction
+    fallback_net: int
+    fallback_matched_count: int
+    field_distance: int
+    timestamp: float
+
+
+def rank_prefix(candidate):
+    quotes = candidate.item["eligibility_quotes"]
+    conflicts = sum(q["outcome"] == "conflict" for q in quotes)
+    hard_bars = sum(q["outcome"] == "conflict" and q["gate"] != "location" for q in quotes)
+    return OUTCOME_ORDER[candidate.item["eligibility_status"]], conflicts, hard_bars
+
+
+def hand_rank_key(candidate):
+    tie_covered = candidate.core.credit if candidate.core.total else candidate.fallback_matched_count
+    return (
+        *rank_prefix(candidate),
+        -candidate.fit,
+        -tie_covered,
+        -candidate.preferred_rate,
+        -candidate.fallback_net,
+        -candidate.timestamp,
+        candidate.item["posting_id"],
+    )
+
+
+def ranking_features(candidate):
+    core = candidate.core
+    net = candidate.fallback_net
+    return (
+        float(candidate.fit) if core.total else 0.0,
+        float(core.covered),
+        float(core.total - core.covered),
+        float(core.partial / core.total) if core.total else 0.0,
+        float(candidate.preferred_rate),
+        net / (abs(net) + 4),
+        float(candidate.field_distance),
+        float(rank_prefix(candidate)[0]),
+    )
+
+
+def model_rank_key(candidate, weights):
+    score = fsum(weight * value for weight, value in zip(weights, ranking_features(candidate), strict=True))
+    return (*rank_prefix(candidate), -score, hand_rank_key(candidate))
+
+
 def match(snapshot, profile, stories, family=None, days=30, limit=10):
     if snapshot is None:
         raise ValueError("NO_SNAPSHOT: Run ih sync to download a public snapshot.")
@@ -202,7 +284,25 @@ def match(snapshot, profile, stories, family=None, days=30, limit=10):
     if type(days) is not int or days < 1 or type(limit) is not int or limit < 1:
         raise ValueError("INVALID_INPUT: Match days and limit must be positive integers.")
 
+    candidates = rank_candidates(snapshot, profile, stories, family, days)
+    if ACTIVE_WEIGHTS is None:
+        candidates.sort(key=hand_rank_key)
+    else:
+        candidates.sort(key=lambda candidate: model_rank_key(candidate, ACTIVE_WEIGHTS))
+    return {
+        "queue": [candidate.item for candidate in candidates[:limit]],
+        "excluded_count": sum(candidate.item["eligibility_status"] == "excluded" for candidate in candidates),
+    }
+
+
+def rank_candidates(snapshot, profile, stories, family, days):
+    """Build the same pair features and eligibility evidence for serving and fitting."""
     skills = demonstrated_skills(stories)
+    demonstrated = skill_coverage(skills)
+    target_family = profile.get("target_family")
+    if not isinstance(target_family, str) or target_family not in FAMILIES:
+        target_family = family
+    target = FAMILIES[target_family]
     as_of = parse_time(snapshot.as_of)
     eligibility = validate_eligibility(profile.get("eligibility", {}))
     index = snapshot.index()
@@ -221,59 +321,40 @@ def match(snapshot, profile, stories, family=None, days=30, limit=10):
         posting_restrictions = restrictions_map.get(row["id"], ())
         status, quotes = _eligibility(row, eligibility, posting_restrictions)
         evidence = requirements.get(row["id"], [])
-        covered, total, matched, missing = _coverage(evidence, skills, "core")
-        preferred, total_preferred, _, _ = _coverage(evidence, skills, "preferred")
-        preferred_rate = Fraction(preferred, total_preferred) if total_preferred else Fraction(0, 1)
+        core = _coverage(evidence, demonstrated, "core")
+        preferred = _coverage(evidence, demonstrated, "preferred")
+        preferred_rate = preferred.credit / preferred.total if preferred.total else Fraction(0)
         mentioned = set(mentions_map.get(row["id"], ())) | {e["skill"] for e in evidence}
         fb_matched = sorted(skills & mentioned)
         fb_missing = sorted(mentioned - skills)
-        fb_net = len(fb_matched) - len(fb_missing)
-        fit, score_basis, fit_basis = _fit_score(covered, total, len(fb_matched), len(fb_missing))
-        score = round(100 * covered / total) if total else None
-        tie_covered = covered if total else len(fb_matched)
-        candidates.append(({
+        fit, score_basis, fit_basis = _fit_score(core.credit, core.total, len(fb_matched), len(fb_missing))
+        notes = list(dict.fromkeys(core.notes + [f"preferred {note}" for note in preferred.notes]))
+        if notes:
+            fit_basis += " | " + ", ".join(notes)
+        score = round(100 * core.credit / core.total) if core.total else None
+        item = {
             "posting_id": row["id"], "title": row["title"], "company": row["company"],
             "url": safe_url(row["url"]), "eligibility_status": status, "eligibility_quotes": quotes,
-            "effective_date": effective, "date_basis": basis, "covered_core": covered,
-            "total_core": total, "score": score, "score_basis": score_basis, "fit_basis": fit_basis,
-            "matched_skills": sorted(matched), "missing_skills": sorted(missing),
-            "fallback_matched": fb_matched if not total else [],
-            "fallback_missing": fb_missing if not total else [],
-        }, fit, tie_covered, preferred_rate, fb_net, date.timestamp() if date is not None else float("-inf")))
+            "effective_date": effective, "date_basis": basis, "covered_core": core.covered,
+            "total_core": core.total, "score": score, "score_basis": score_basis, "fit_basis": fit_basis,
+            "matched_skills": sorted(core.matched), "missing_skills": sorted(core.missing),
+            "fallback_matched": fb_matched if not core.total else [],
+            "fallback_missing": fb_missing if not core.total else [],
+        }
+        candidates.append(Candidate(
+            item, fit, core, preferred_rate, len(fb_matched) - len(fb_missing), len(fb_matched),
+            int(row["role_family"] != target), date.timestamp() if date is not None else float("-inf"),
+        ))
 
     _check_uncovered_enrollment(snapshot, candidates)
-
-    def rank(candidate):
-        item, fit, tie_covered, preferred_rate, fb_net, timestamp = candidate
-        conflicts = sum(q["outcome"] == "conflict" for q in item["eligibility_quotes"])
-        hard_bars = sum(
-            q["outcome"] == "conflict" and q["gate"] != "location"
-            for q in item["eligibility_quotes"]
-        )
-        return (
-            OUTCOME_ORDER[item["eligibility_status"]],
-            conflicts,
-            hard_bars,
-            -fit,
-            -tie_covered,
-            -preferred_rate,
-            -fb_net,
-            -timestamp,
-            item["posting_id"],
-        )
-
-    candidates.sort(key=rank)
-    return {
-        "queue": [item for item, *_ in candidates[:limit]],
-        "excluded_count": sum(item["eligibility_status"] == "excluded" for item, *_ in candidates),
-    }
+    return candidates
 
 
 def _check_uncovered_enrollment(snapshot, candidates):
     selected = {
-        item["posting_id"]: item for item, *_ in candidates
-        if item["eligibility_status"] in ("passes_selected_checks", "check_eligibility")
-        and not any(q["gate"] == "enrollment" for q in item["eligibility_quotes"])
+        candidate.item["posting_id"]: candidate.item for candidate in candidates
+        if candidate.item["eligibility_status"] in ("passes_selected_checks", "check_eligibility")
+        and not any(q["gate"] == "enrollment" for q in candidate.item["eligibility_quotes"])
     }
     if not selected:
         return

@@ -359,6 +359,9 @@ def _format_compact_match(queue, excluded_count):
             cov = f"core {item['covered_core']}/{item['total_core']} missing:{miss}"
             if item.get("matched_skills"):
                 cov += f" matched:{','.join(item['matched_skills'])}"
+            _, _, coverage_notes = item["fit_basis"].partition(" | ")
+            if coverage_notes:
+                cov += f" ({coverage_notes})"
         else:
             cov = f"core 0/0 ({item['fit_basis']})"
         link = f" ({item['url']})" if item["url"] else ""
@@ -379,7 +382,7 @@ def match_result(context, family=None, days=30, limit=COMPACT_MATCH_LIMIT, detai
     if detail:
         return data, (
             f"{len(data['queue'])} postings returned. {data['excluded_count']} hard exclusions in the window. "
-            "Scores cover detected core groups in the target vocabulary. Null means insufficient text to score. "
+            "Scores give half credit for related skills. Null means no core groups were detected. "
             f"Use ih_role for qualification quotes. {NOTICE}"
         )
     compact_queue = [_compact_match_entry(item) for item in data["queue"]]
