@@ -1,0 +1,262 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: InternHarness Workday polling and GitHub workflow dispatch.
+
+Parameters:
+  PackageKey:
+    Type: String
+    Default: ''
+  GitHubTokenParameter:
+    Type: String
+    Default: /internharness/github_token
+    AllowedPattern: '/[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)*'
+  GitHubRef:
+    Type: String
+    Default: main
+
+Conditions:
+  PollingEnabled: !Not [!Equals [!Ref PackageKey, '']]
+
+Resources:
+  ShardBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireWorkdayShards
+            Prefix: workday/
+            Status: Enabled
+            ExpirationInDays: 2
+      Tags:
+        - Key: project
+          Value: internharness
+
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Condition: PollingEnabled
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-worker
+      RetentionInDays: 7
+      Tags:
+        - Key: project
+          Value: internharness
+
+  CoordinatorLogs:
+    Type: AWS::Logs::LogGroup
+    Condition: PollingEnabled
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-coordinator
+      RetentionInDays: 7
+      Tags:
+        - Key: project
+          Value: internharness
+
+  WorkerRole:
+    Type: AWS::IAM::Role
+    Condition: PollingEnabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: WriteWorkdayShard
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub '${ShardBucket.Arn}/workday/*'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${WorkerLogs}:log-stream:*'
+      Tags:
+        - Key: project
+          Value: internharness
+
+  Worker:
+    Type: AWS::Lambda::Function
+    Condition: PollingEnabled
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-worker'
+      Role: !GetAtt WorkerRole.Arn
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: cloud.worker.handler
+      MemorySize: 512
+      Timeout: 300
+      Code:
+        S3Bucket: !Ref ShardBucket
+        S3Key: !Ref PackageKey
+      Tags:
+        - Key: project
+          Value: internharness
+
+  CoordinatorRole:
+    Type: AWS::IAM::Role
+    Condition: PollingEnabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: DispatchPoll
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt Worker.Arn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${ShardBucket.Arn}/workday/*'
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GitHubTokenParameter}'
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub 'ssm.${AWS::Region}.${AWS::URLSuffix}'
+                    kms:EncryptionContext:PARAMETER_ARN: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GitHubTokenParameter}'
+                  ForAnyValue:StringEquals:
+                    kms:ResourceAliases: alias/aws/ssm
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${CoordinatorLogs}:log-stream:*'
+      Tags:
+        - Key: project
+          Value: internharness
+
+  Coordinator:
+    Type: AWS::Lambda::Function
+    Condition: PollingEnabled
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-coordinator'
+      Role: !GetAtt CoordinatorRole.Arn
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: cloud.coordinator.handler
+      MemorySize: 256
+      Timeout: 600
+      Code:
+        S3Bucket: !Ref ShardBucket
+        S3Key: !Ref PackageKey
+      Environment:
+        Variables:
+          WORKER_FUNCTION_NAME: !Ref Worker
+          SHARD_BUCKET: !Ref ShardBucket
+          GITHUB_TOKEN_PARAMETER: !Ref GitHubTokenParameter
+          GITHUB_REF: !Ref GitHubRef
+      Tags:
+        - Key: project
+          Value: internharness
+
+  # Scheduler invokes Lambda asynchronously. Let the next scheduled tick
+  # replace a failed run instead of replaying an old workflow dispatch.
+  CoordinatorAsyncConfig:
+    Type: AWS::Lambda::EventInvokeConfig
+    Condition: PollingEnabled
+    Properties:
+      FunctionName: !Ref Coordinator
+      Qualifier: $LATEST
+      MaximumEventAgeInSeconds: 300
+      MaximumRetryAttempts: 0
+
+  PollScheduleGroup:
+    Type: AWS::Scheduler::ScheduleGroup
+    Condition: PollingEnabled
+    Properties:
+      Name: !Ref AWS::StackName
+      Tags:
+        - Key: project
+          Value: internharness
+
+  PollSchedulerRole:
+    Type: AWS::IAM::Role
+    Condition: PollingEnabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn: !GetAtt PollScheduleGroup.Arn
+      Policies:
+        - PolicyName: InvokeCoordinator
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt Coordinator.Arn
+      Tags:
+        - Key: project
+          Value: internharness
+
+  WorkdaySchedule:
+    Type: AWS::Scheduler::Schedule
+    Condition: PollingEnabled
+    DependsOn: CoordinatorAsyncConfig
+    Properties:
+      Name: workday
+      GroupName: !Ref PollScheduleGroup
+      ScheduleExpression: cron(0,30 * * * ? *)
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      Target:
+        Arn: !GetAtt Coordinator.Arn
+        RoleArn: !GetAtt PollSchedulerRole.Arn
+        Input: '{"workday":true}'
+        RetryPolicy:
+          MaximumEventAgeInSeconds: 60
+          MaximumRetryAttempts: 0
+
+  FastSchedule:
+    Type: AWS::Scheduler::Schedule
+    Condition: PollingEnabled
+    DependsOn: CoordinatorAsyncConfig
+    Properties:
+      Name: fast
+      GroupName: !Ref PollScheduleGroup
+      ScheduleExpression: cron(15,45 * * * ? *)
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      Target:
+        Arn: !GetAtt Coordinator.Arn
+        RoleArn: !GetAtt PollSchedulerRole.Arn
+        Input: '{"workday":false}'
+        RetryPolicy:
+          MaximumEventAgeInSeconds: 60
+          MaximumRetryAttempts: 0
+
+Outputs:
+  BucketName:
+    Value: !Ref ShardBucket
