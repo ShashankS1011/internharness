@@ -12,6 +12,13 @@ printf 'Create the GitHub token parameter once after reading the PAT into GITHUB
 printf '  printf '\''%%s'\'' "$GITHUB_TOKEN" | aws --region %q ssm put-parameter --name %q --type SecureString --tier Standard --value file:///dev/stdin --tags Key=project,Value=internharness\n' \
     "$region" "$token_parameter"
 
+parameter_count=$(aws_cli ssm describe-parameters --parameter-filters "Key=Name,Option=Equals,Values=$token_parameter" \
+    --query 'length(Parameters)' --output text)
+if [ "$parameter_count" != 1 ]; then
+    printf 'SSM parameter %s must exist before deploying the schedules.\n' "$token_parameter" >&2
+    exit 1
+fi
+
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/internharness-lambda.XXXXXXXX")
 trap 'rm -rf -- "$build_dir"' EXIT
 trap 'exit 130' INT
@@ -69,3 +76,4 @@ fi
 bucket=$(stack_bucket)
 aws_cli s3 cp --only-show-errors "$build_dir/lambda.zip" "s3://$bucket/$package_key"
 deploy_stack "PackageKey=$package_key" "GitHubTokenParameter=$token_parameter" "GitHubRef=$github_ref"
+printf 'Set the GitHub repository variable IH_SHARD_BUCKET to %s.\n' "$bucket"

@@ -1,11 +1,17 @@
 # Workday polling on AWS
 
-I run eight Workday shard polls in Lambda at :00 and :30 UTC. The coordinator
-waits for the workers, signs the fresh S3 objects for one hour, and starts
-`poll.yml` with the shards that made it. At :15 and :45 UTC it starts a
-fast-only run. GitHub Actions polls the fast sources, merges, enriches, and
-publishes to Pages. I keep the GitHub :17 UTC schedule as an hourly backstop.
-S3 expires the poll shards after two days.
+I run eight Workday shard polls in Lambda at :00 and :30 UTC. Workers stop
+starting boards with about 45 seconds left and save completed observations.
+The coordinator signs the shards that finish before its deadline for one hour
+and always dispatches `poll.yml` on Workday ticks. It logs an error if none
+are available. At :15 and :45 UTC it dispatches a fast-only run if no
+`poll.yml` run is queued or in progress. The GitHub :17 UTC schedule remains
+an hourly backstop. S3 expires poll shards after two days.
+
+GitHub Actions polls the fast sources and downloads Workday shards of up to
+20 MB from the configured bucket in `us-east-2`. If a mixed merge fails, it
+retries with the fast shard. Workday enrichment, stale closures during
+enrichment, and cache pruning are scoped to boards advanced by the merge.
 
 ## Deploy and rotate the token
 
@@ -19,6 +25,12 @@ printf '%s' "$GITHUB_TOKEN" | aws --region us-east-2 ssm put-parameter --name /i
 unset GITHUB_TOKEN
 bash cloud/deploy.sh
 ```
+
+The deploy script checks that the SSM parameter exists using metadata only.
+After the first deploy, I add the GitHub repository variable
+`IH_SHARD_BUCKET` under **Settings → Secrets and variables → Actions →
+Variables** and set it to the bucket name printed by the script. I update the
+variable if the bucket is replaced. Workday downloads are disabled until it is set.
 
 To rotate, I put the new PAT with the same command, using `--overwrite` in place
 of `--tags Key=project,Value=internharness`. The coordinator reads SSM on each
