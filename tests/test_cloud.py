@@ -185,6 +185,7 @@ def test_dispatch_transport_error_suppresses_token_and_exception_chain(monkeypat
 
 
 def test_coordinator_invokes_in_parallel_and_presigns_only_successful_shards(monkeypatch, caplog):
+    monkeypatch.setenv("WORKER_CONCURRENCY", "8")
     monkeypatch.setenv("WORKER_FUNCTION_NAME", "worker")
     monkeypatch.setenv("SHARD_BUCKET", "bucket")
     invocations = []
@@ -280,3 +281,26 @@ def test_real_presigned_url_passes_download_host_check(monkeypatch):
     assert parts.scheme == "https"
     assert parts.hostname == "ih-shards.s3.us-east-2.amazonaws.com"
     assert parts.path == "/workday/run/workday-3.json"
+
+
+def test_coordinator_runs_shards_one_at_a_time_by_default(monkeypatch):
+    monkeypatch.delenv("WORKER_CONCURRENCY", raising=False)
+    monkeypatch.setenv("WORKER_FUNCTION_NAME", "worker")
+    monkeypatch.setenv("SHARD_BUCKET", "bucket")
+    active = {"now": 0, "max": 0}
+    from threading import Lock
+    lock = Lock()
+
+    def fake_invoke(_client, _worker, _bucket, run_id, shard):
+        with lock:
+            active["now"] += 1
+            active["max"] = max(active["max"], active["now"])
+        __import__("time").sleep(0.05)
+        with lock:
+            active["now"] -= 1
+        return None
+
+    monkeypatch.setattr(coordinator, "invoke_worker", fake_invoke)
+    monkeypatch.setattr(coordinator.boto3, "client", lambda *a, **k: SimpleNamespace())
+    assert coordinator.workday_urls(LAMBDA_CONTEXT) == []
+    assert active["max"] == 1

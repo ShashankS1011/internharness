@@ -59,7 +59,10 @@ def workday_urls(context):
     client = boto3.client(
         "lambda", config=Config(connect_timeout=5, read_timeout=630, retries={"total_max_attempts": 1})
     )
-    pool = ThreadPoolExecutor(max_workers=SHARD_COUNT)
+    # Workday rate-limits concurrent shards from Lambda (one shard alone: 167/187 boards OK; all eight at
+    # once: 39/187), so shards run one at a time by default.
+    concurrency = min(SHARD_COUNT, max(1, int(os.environ.get("WORKER_CONCURRENCY", "1"))))
+    pool = ThreadPoolExecutor(max_workers=concurrency)
     try:
         tasks = [pool.submit(invoke_worker, client, worker, bucket, run_id, shard)
                  for shard in range(SHARD_COUNT)]
