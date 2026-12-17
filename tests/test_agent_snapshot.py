@@ -106,7 +106,7 @@ def test_sync_pins_both_files_and_reuses_snapshot(tmp_path, public_fixture, monk
         "MY_PRIVATE_CANARY" not in str((r.url, dict(r.headers), r.content))
         for r in public_fixture.requests
     )
-    index = snapshot.read_index(result.directory)
+    index = result.index()
     assert index["families"]["swe"]["analyzed"] == 1
     assert "closed" not in index["requirements"]
     assert snapshot.sync(tmp_path, transport=public_fixture.transport) == result
@@ -134,39 +134,148 @@ def test_same_commit_skips_static_reads_and_429_backs_off(tmp_path, public_fixtu
     assert [str(req.url) for req in public_fixture.requests[-2:]] == [snapshot.REF_URL] * 2
 
 
-@pytest.mark.parametrize("damage", ["digest", "gzip", "duplicate-cache-id", "duplicate-feed-id"])
-def test_invalid_download_preserves_previous_snapshot(tmp_path, public_fixture, monkeypatch, damage):
+@pytest.mark.parametrize(("damage", "exception", "message"), [
+    ("digest", ValueError, "Description digest mismatch"),
+    ("gzip", gzip.BadGzipFile, "Not a gzipped file"),
+    ("empty-body", ValueError, "Description cache has no gzip member"),
+    ("duplicate-cache-id", ValueError, "Duplicate ID in the description cache"),
+    ("duplicate-feed-id", ValueError, "Duplicate posting ID"),
+])
+def test_invalid_download_preserves_previous_snapshot(
+    tmp_path, public_fixture, monkeypatch, damage, exception, message,
+):
     previous = snapshot.sync(tmp_path, transport=public_fixture.transport)
     expire_cache(monkeypatch)
     public_fixture.sha = SHA_B
     if damage == "digest":
-        public_fixture.descriptions = encoded_descriptions(description_row(sha256="bad"))
+        public_fixture.descriptions = encoded_descriptions(
+            description_row(sha256=sha256_text("Different public posting text."))
+        )
     elif damage == "gzip":
         public_fixture.descriptions = b"invalid"
+    elif damage == "empty-body":
+        public_fixture.descriptions = b""
     elif damage == "duplicate-cache-id":
         public_fixture.descriptions = encoded_descriptions(description_row(), description_row())
     else:
         public_fixture.feed["postings"].append(posting())
-    with pytest.raises((ValueError, OSError)):
+    with pytest.raises(exception, match=message):
         snapshot.sync(tmp_path, transport=public_fixture.transport)
     assert snapshot.active_snapshot(tmp_path) == previous
     assert not (tmp_path / "public-cache" / SHA_B).exists()
+
+
+def test_valid_empty_gzip_member_is_a_complete_snapshot(tmp_path, public_fixture):
+    public_fixture.descriptions = encoded_descriptions()
+    result = snapshot.sync(tmp_path, transport=public_fixture.transport)
+    assert result.descriptions_available
+    assert result.index()["families"]["swe"]["analyzed"] == 0
+    assert result.description(POSTING_ID) is None
+
+
+@pytest.mark.parametrize("component", [
+    "public-cache", "current.json", "generation", "manifest.json",
+    snapshot.FEED_FILE, snapshot.INDEX_FILE, snapshot.DESCRIPTIONS_FILE,
+])
+def test_cache_reads_refuse_links_even_to_unchanged_bytes(tmp_path, public_fixture, component):
+    result = snapshot.sync(tmp_path, transport=public_fixture.transport)
+    cache = result.directory.parent
+    paths = {"public-cache": cache, "current.json": cache / "current.json", "generation": result.directory}
+    path = paths.get(component, result.directory / component)
+    target = tmp_path / "linked-target"
+    path.rename(target)
+    path.symlink_to(target, target_is_directory=target.is_dir())
+
+    with pytest.raises(snapshot.CacheError, match="Run ih sync to repair the public cache"):
+        snapshot.sync(tmp_path, offline=True, transport=public_fixture.transport)
+    assert len(public_fixture.requests) == 3
+
+
+def test_description_read_refuses_a_nonregular_cache_file(tmp_path, public_fixture):
+    result = snapshot.sync(tmp_path, transport=public_fixture.transport)
+    archive = result.directory / snapshot.DESCRIPTIONS_FILE
+    archive.unlink()
+    archive.mkdir()
+    with pytest.raises(snapshot.CacheError, match="Run ih sync to repair the public cache"):
+        result.description(POSTING_ID)
+
+
+@pytest.mark.parametrize("damage", [
+    "missing-index", "modified-feed", "missing-archive", "missing-manifest", "legacy-manifest",
+    "malformed-pointer",
+])
+def test_sync_repairs_the_same_sha_from_an_unconditional_refetch(tmp_path, public_fixture, damage):
+    previous = snapshot.sync(tmp_path, transport=public_fixture.transport)
+    index, archive, manifest = (
+        previous.directory / name for name in (snapshot.INDEX_FILE, snapshot.DESCRIPTIONS_FILE, "manifest.json")
+    )
+    if damage == "missing-index":
+        index.unlink()
+    elif damage == "modified-feed":
+        (previous.directory / snapshot.FEED_FILE).write_text("{}")
+    elif damage == "missing-archive":
+        archive.unlink()
+    elif damage == "missing-manifest":
+        manifest.unlink()
+    elif damage == "legacy-manifest":
+        content = json.loads(manifest.read_text())
+        del content["digests"]
+        manifest.write_text(json.dumps(content))
+    else:
+        (previous.directory.parent / "current.json").write_text("{")
+
+    with pytest.raises(snapshot.CacheError, match="Run ih sync to repair the public cache"):
+        snapshot.sync(tmp_path, offline=True, transport=public_fixture.transport)
+    assert len(public_fixture.requests) == 3
+
+    # This host would return 304 if the repair incorrectly reused the old ETag.
+    respond = public_fixture.respond
+
+    def conditional_response(request):
+        if str(request.url) == snapshot.REF_URL and "If-None-Match" in request.headers:
+            return httpx.Response(304, headers={"ETag": ETAG})
+        return respond(request)
+
+    repaired = snapshot.sync(tmp_path, transport=httpx.MockTransport(conditional_response))
+    assert repaired.sha == previous.sha
+    assert repaired.directory != previous.directory
+    assert repaired.index()["families"]["swe"]["analyzed"] == 1
+    assert repaired.description(POSTING_ID) == DESCRIPTION
+    assert [str(req.url) for req in public_fixture.requests[3:]] == [
+        snapshot.REF_URL,
+        f"{snapshot.RAW}/{SHA_A}/site/feed/v1.json",
+        f"{snapshot.RAW}/{SHA_A}/state/descriptions.jsonl.gz",
+    ]
+    assert snapshot.sync(tmp_path, offline=True, transport=public_fixture.transport) == repaired
+
+
+def test_failed_repair_leaves_pointer_until_both_downloads_validate(tmp_path, public_fixture):
+    previous = snapshot.sync(tmp_path, transport=public_fixture.transport)
+    pointer = previous.directory.parent / "current.json"
+    pointer_before = pointer.read_bytes()
+    (previous.directory / snapshot.INDEX_FILE).unlink()
+    public_fixture.description_status = 503
+    with pytest.raises(httpx.HTTPStatusError):
+        snapshot.sync(tmp_path, transport=public_fixture.transport)
+    assert pointer.read_bytes() == pointer_before
+    with pytest.raises(snapshot.CacheError):
+        snapshot.sync(tmp_path, offline=True)
 
 
 def test_interrupted_publish_preserves_pointer_and_can_retry(tmp_path, public_fixture, monkeypatch):
     previous = snapshot.sync(tmp_path, transport=public_fixture.transport)
     expire_cache(monkeypatch)
     public_fixture.sha = SHA_B
-    atomic_write = snapshot.atomic_write
+    replace_regular = snapshot.replace_regular
 
-    def fail_pointer(path, body):
-        if path.name == "current.json":
+    def fail_pointer(parent, name, body):
+        if name == "current.json":
             assert snapshot.active_snapshot(tmp_path) == previous
             raise OSError("simulated interruption")
-        atomic_write(path, body)
+        replace_regular(parent, name, body)
 
     with monkeypatch.context() as patch:
-        patch.setattr(snapshot, "atomic_write", fail_pointer)
+        patch.setattr(snapshot, "replace_regular", fail_pointer)
         with pytest.raises(OSError, match="simulated interruption"):
             snapshot.sync(tmp_path, transport=public_fixture.transport)
     assert snapshot.active_snapshot(tmp_path) == previous
@@ -182,7 +291,7 @@ def test_first_run_feed_only_then_complete_same_sha(
     public_fixture.description_status = unavailable_status
     preview = snapshot.sync(tmp_path, transport=public_fixture.transport)
     assert not preview.descriptions_available
-    assert snapshot.read_index(preview.directory)["families"]["swe"]["analyzed"] == 0
+    assert preview.index()["families"]["swe"]["analyzed"] == 0
 
     expire_cache(monkeypatch)
     public_fixture.description_status = 200
@@ -190,7 +299,7 @@ def test_first_run_feed_only_then_complete_same_sha(
     assert full.sha == preview.sha
     assert full.descriptions_available
     assert "If-None-Match" not in public_fixture.requests[3].headers
-    assert snapshot.read_index(full.directory)["families"]["swe"]["analyzed"] == 1
+    assert full.index()["families"]["swe"]["analyzed"] == 1
 
 
 

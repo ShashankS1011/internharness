@@ -5,19 +5,24 @@ from __future__ import annotations
 import gzip
 import io
 import json
+import os
 import re
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 import httpx
 
 from ..enrich import sha256_text
 from ..feed import validate_feed
 from .demand import build_index
-from .local import atomic_write, json_bytes, writer_lock
+from .local import (
+    json_bytes, open_absolute_directory, open_directory, read_regular, replace_regular, writer_lock,
+)
 
 REF_URL = "https://api.github.com/repos/arnoldokoye/internharness/git/ref/heads/data"
 RAW = "https://raw.githubusercontent.com/arnoldokoye/internharness"
@@ -25,6 +30,7 @@ FEED_FILE = "v1.json"
 DESCRIPTIONS_FILE = "descriptions.jsonl.gz"
 INDEX_FILE = "index.json"
 SHA = re.compile(r"[0-9a-f]{40}")
+DIGEST = re.compile(r"[0-9a-f]{64}")
 ETAG = re.compile(r'(?:W/)?"[0-9a-f]{32,128}"')
 CACHE_TTL = timedelta(minutes=10)
 STALE_AFTER = timedelta(hours=24)
@@ -33,6 +39,11 @@ MAX_FEED = 32 * 1024 * 1024
 MAX_GZIP = 32 * 1024 * 1024
 MAX_INFLATED = 128 * 1024 * 1024
 MAX_LINE = 128 * 1024
+
+
+class CacheError(ValueError):
+    def __init__(self):
+        super().__init__("CACHE_REPAIR_REQUIRED: Run ih sync to repair the public cache.")
 
 
 def utcnow():
@@ -56,6 +67,8 @@ def read_feed(raw: bytes) -> dict:
 
 
 def read_descriptions(raw: bytes, open_ids: set[str]) -> dict:
+    if not raw:
+        raise ValueError("Description cache has no gzip member.")
     descriptions = {}
     seen = set()
     size = 0
@@ -89,6 +102,9 @@ class Snapshot:
     checked_at: str
     descriptions_available: bool
     etag: str | None
+    feed_digest: str
+    index_digest: str
+    descriptions_digest: str | None
 
     @property
     def stale(self) -> bool:
@@ -101,47 +117,104 @@ class Snapshot:
     def description(self, posting_id: str) -> str | None:
         if not self.descriptions_available:
             return None
-        with gzip.open(self.directory / DESCRIPTIONS_FILE, "rt", encoding="utf-8") as stream:
+        raw = self._read(DESCRIPTIONS_FILE, self.descriptions_digest, limit=MAX_GZIP)
+        # The archive matches the bytes whose records and digests sync validated.
+        with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
             for line in stream:
                 row = json.loads(line)
                 if row["id"] == posting_id:
                     return row["text"] or None
         return None
 
+    def index(self) -> dict:
+        return json.loads(self._read(INDEX_FILE, self.index_digest))
 
-def read_index(directory: Path) -> dict:
-    index = json.loads((directory / INDEX_FILE).read_bytes())
-    if index["schema_version"] != 1:
-        raise ValueError("Unsupported public evidence index version. Run ih sync to refresh.")
-    return index
+    def feed(self) -> dict:
+        return json.loads(self._read(FEED_FILE, self.feed_digest, limit=MAX_FEED))
+
+    def _read(self, name, digest, *, limit=None):
+        try:
+            with open_absolute_directory(self.directory) as directory:
+                return _verified_file(directory, name, digest, limit=limit)
+        except (OSError, ValueError):
+            raise CacheError() from None
 
 
-def read_local_feed(directory: Path) -> dict:
-    return json.loads((directory / FEED_FILE).read_bytes())
+def _verified_file(directory, name, digest, *, limit=None):
+    raw = read_regular(directory, name, limit=limit)
+    if sha256(raw).hexdigest() != digest:
+        raise CacheError()
+    return raw
 
 
-def active_snapshot(root: Path) -> Snapshot | None:
-    cache = root / "public-cache"
+@contextmanager
+def _open_cache(root, *, create=False):
+    with open_absolute_directory(root, create=create) as workspace:
+        with open_directory(workspace, ("public-cache",), create=create) as cache:
+            yield cache
+
+
+def _load_active(cache_path, cache, *, verify=False):
     try:
-        pointer = json.loads((cache / "current.json").read_bytes())
+        pointer_raw = read_regular(cache, "current.json", limit=MAX_REF)
     except FileNotFoundError:
         return None
-    sha = pointer["sha"]
-    complete = pointer["descriptions_available"]
-    if pointer["schema_version"] != 1 or not SHA.fullmatch(sha) or type(complete) is not bool:
-        raise ValueError("Invalid public cache pointer.")
-    directory = cache / (sha if complete else f"{sha}.feed-only")
-    manifest = json.loads((directory / "manifest.json").read_bytes())
-    if (
-        manifest["schema_version"] != 1 or manifest["sha"] != sha
-        or manifest["descriptions_available"] is not complete
-    ):
-        raise ValueError("Invalid public cache manifest.")
-    etag = pointer["etag"]
-    return Snapshot(
-        directory, sha, manifest["as_of"], pointer["checked_at"], complete,
-        etag if isinstance(etag, str) and ETAG.fullmatch(etag) else None,
-    )
+    except (OSError, ValueError):
+        raise CacheError() from None
+    try:
+        pointer = json.loads(pointer_raw)
+        sha = pointer["sha"]
+        complete = pointer["descriptions_available"]
+        if pointer["schema_version"] != 1 or not SHA.fullmatch(sha) or type(complete) is not bool:
+            raise CacheError()
+        base = sha if complete else f"{sha}.feed-only"
+        generation = pointer.get("generation", base)
+        if not re.fullmatch(rf"{re.escape(base)}(?:\.repair-[0-9a-f]{{32}})?", generation):
+            raise CacheError()
+        with open_directory(cache, (generation,)) as directory:
+            manifest = json.loads(read_regular(directory, "manifest.json", limit=MAX_REF))
+            if (
+                manifest["schema_version"] != 1 or manifest["sha"] != sha
+                or manifest["descriptions_available"] is not complete
+            ):
+                raise CacheError()
+            digests = manifest["digests"]
+            feed_digest, index_digest = digests[FEED_FILE], digests[INDEX_FILE]
+            descriptions_digest = digests.get(DESCRIPTIONS_FILE)
+            if (
+                not DIGEST.fullmatch(feed_digest) or not DIGEST.fullmatch(index_digest)
+                or (complete and not DIGEST.fullmatch(descriptions_digest))
+                or (not complete and descriptions_digest is not None)
+            ):
+                raise CacheError()
+            if verify:
+                _verified_file(directory, FEED_FILE, feed_digest, limit=MAX_FEED)
+                _verified_file(directory, INDEX_FILE, index_digest)
+                if complete:
+                    _verified_file(directory, DESCRIPTIONS_FILE, descriptions_digest, limit=MAX_GZIP)
+        as_of = manifest["as_of"]
+        checked_at = pointer["checked_at"]
+        parse_time(as_of)
+        parse_time(checked_at)
+        etag = pointer["etag"]
+        return Snapshot(
+            cache_path / generation, sha, as_of, checked_at, complete,
+            etag if isinstance(etag, str) and ETAG.fullmatch(etag) else None,
+            feed_digest, index_digest, descriptions_digest,
+        )
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        raise CacheError() from None
+
+
+def active_snapshot(root: Path, *, verify=False) -> Snapshot | None:
+    try:
+        root = root.resolve()
+        with _open_cache(root) as cache:
+            return _load_active(root / "public-cache", cache, verify=verify)
+    except FileNotFoundError:
+        return None
+    except (OSError, RuntimeError):
+        raise CacheError() from None
 
 
 def _get(client, url, limit, *, etag=None, expected=()):
@@ -169,42 +242,60 @@ def _get(client, url, limit, *, etag=None, expected=()):
         time.sleep(max(1, int(delay)) if delay.isdecimal() else 1)
 
 
-def _write_pointer(cache, sha, complete, checked_at, etag):
-    atomic_write(cache / "current.json", json_bytes({
-        "schema_version": 1, "sha": sha, "descriptions_available": complete,
+def _write_pointer(cache, generation, sha, complete, checked_at, etag):
+    replace_regular(cache, "current.json", json_bytes({
+        "schema_version": 1, "generation": generation, "sha": sha, "descriptions_available": complete,
         "checked_at": checked_at, "etag": etag,
     }))
 
 
 def _publish(cache, sha, feed_raw, descriptions_raw, feed, descriptions):
     complete = descriptions_raw is not None
-    directory = cache / (sha if complete else f"{sha}.feed-only")
-    if directory.exists():
-        return
-    with TemporaryDirectory(dir=cache, prefix=".incoming-") as parent:
-        stage = Path(parent) / "snapshot"
-        stage.mkdir(mode=0o700)
-        atomic_write(stage / FEED_FILE, feed_raw)
-        if complete:
-            atomic_write(stage / DESCRIPTIONS_FILE, descriptions_raw)
-        atomic_write(stage / INDEX_FILE, json_bytes({
+    generation = sha if complete else f"{sha}.feed-only"
+    try:
+        os.stat(generation, dir_fd=cache, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        generation = f"{generation}.repair-{uuid4().hex}"
+    files = {
+        FEED_FILE: feed_raw,
+        INDEX_FILE: json_bytes({
             "schema_version": 1, **build_index(feed, descriptions),
-        }))
-        atomic_write(stage / "manifest.json", json_bytes({
-            "schema_version": 1, "sha": sha, "descriptions_available": complete,
-            "as_of": feed["meta"]["generated_at"],
-        }))
-        stage.rename(directory)
+        }),
+    }
+    if complete:
+        files[DESCRIPTIONS_FILE] = descriptions_raw
+    files["manifest.json"] = json_bytes({
+        "schema_version": 1, "sha": sha, "descriptions_available": complete,
+        "as_of": feed["meta"]["generated_at"],
+        "digests": {name: sha256(raw).hexdigest() for name, raw in files.items()},
+    })
+    temporary = f".incoming-{uuid4().hex}"
+    os.mkdir(temporary, mode=0o700, dir_fd=cache)
+    with open_directory(cache, (temporary,)) as stage:
+        try:
+            for name, raw in files.items():
+                replace_regular(stage, name, raw)
+            os.rename(temporary, generation, src_dir_fd=cache, dst_dir_fd=cache)
+        except BaseException:
+            for name in files:
+                try:
+                    os.unlink(name, dir_fd=stage)
+                except FileNotFoundError:
+                    pass
+            os.rmdir(temporary, dir_fd=cache)
+            raise
+    return generation
 
 
-def _refresh(root, client, previous):
-    cache = root / "public-cache"
+def _refresh(cache_path, cache, client, previous, *, damaged):
     etag = previous.etag if previous and previous.descriptions_available else None
     ref_raw, new_etag = _get(client, REF_URL, MAX_REF, etag=etag, expected=(304,) if etag else ())
     checked_at = utcnow().isoformat()
     if ref_raw is None:
-        _write_pointer(cache, previous.sha, True, checked_at, new_etag or etag)
-        return active_snapshot(root)
+        _write_pointer(cache, previous.directory.name, previous.sha, True, checked_at, new_etag or etag)
+        return _load_active(cache_path, cache)
 
     ref = json.loads(ref_raw)
     target = ref.get("object") if isinstance(ref, dict) else None
@@ -217,20 +308,20 @@ def _refresh(root, client, previous):
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise ValueError("Invalid public data commit SHA.")
     if previous and previous.descriptions_available and sha == previous.sha:
-        _write_pointer(cache, sha, True, checked_at, new_etag)
-        return active_snapshot(root)
+        _write_pointer(cache, previous.directory.name, sha, True, checked_at, new_etag)
+        return _load_active(cache_path, cache)
 
     feed_raw, _ = _get(client, f"{RAW}/{sha}/site/feed/v1.json", MAX_FEED)
     feed = read_feed(feed_raw)
-    allow_feed_only = previous is None or not previous.descriptions_available
+    allow_feed_only = not damaged and (previous is None or not previous.descriptions_available)
     descriptions_raw = _download_descriptions(client, sha, allow_feed_only=allow_feed_only)
     descriptions = (
         read_descriptions(descriptions_raw, {row["id"] for row in feed["postings"]})
         if descriptions_raw is not None else {}
     )
-    _publish(cache, sha, feed_raw, descriptions_raw, feed, descriptions)
-    _write_pointer(cache, sha, descriptions_raw is not None, checked_at, new_etag)
-    return active_snapshot(root)
+    generation = _publish(cache, sha, feed_raw, descriptions_raw, feed, descriptions)
+    _write_pointer(cache, generation, sha, descriptions_raw is not None, checked_at, new_etag)
+    return _load_active(cache_path, cache)
 
 
 def _download_descriptions(client, sha, *, allow_feed_only):
@@ -251,25 +342,25 @@ def _download_descriptions(client, sha, *, allow_feed_only):
 def sync(root: Path, *, offline: bool = False, transport=None) -> Snapshot | None:
     """Read locally in offline mode, or refresh using anonymous fixed-path GETs."""
     if offline:
-        return active_snapshot(root)
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    cache = root / "public-cache"
-    if cache.is_symlink():
-        raise ValueError("Public cache directory must not be a symbolic link.")
-    cache.mkdir(mode=0o700, exist_ok=True)
-    with writer_lock(cache, ".sync.lock"):
-        previous = active_snapshot(root)
-        if previous:
-            age = utcnow() - parse_time(previous.checked_at)
-            if timedelta(0) <= age < CACHE_TTL:
-                return previous
+        return active_snapshot(root, verify=True)
+    root = root.resolve()
+    cache_path = root / "public-cache"
+    with _open_cache(root, create=True) as cache, writer_lock(cache, ".sync.lock"):
+        try:
+            previous = _load_active(cache_path, cache, verify=True)
+            damaged = False
+        except CacheError:
+            previous = None
+            damaged = True
+        if previous and timedelta(0) <= utcnow() - parse_time(previous.checked_at) < CACHE_TTL:
+            return previous
         # No cookie jar state, credentials, proxy, or redirects are passed between requests.
         headers = {"Accept-Encoding": "identity", "User-Agent": "InternHarness/0.1"}
         with httpx.Client(
             transport=transport, headers=headers, trust_env=False, timeout=5,
             follow_redirects=False, event_hooks={"request": [_remove_cookie]},
         ) as client:
-            return _refresh(root, client, previous)
+            return _refresh(cache_path, cache, client, previous, damaged=damaged)
 
 
 def _remove_cookie(request):

@@ -67,7 +67,7 @@ def main(argv=None):
                 raise ValueError('Install the agent extra with pip install "internharness[agent]".') from exc
             asyncio.run(serve(root))
         else:
-            from .snapshot import active_snapshot, read_index, sync
+            from .snapshot import active_snapshot, sync
 
             snapshot = (
                 sync(root, offline=args.offline) if args.command == "sync" else active_snapshot(root)
@@ -81,10 +81,10 @@ def main(argv=None):
                 print(f"Snapshot {snapshot.sha} as of {snapshot.as_of} ({freshness}, age {cache_age}).")
                 if not snapshot.descriptions_available:
                     print("Description cache unavailable. Skill analysis will be retried on a later sync.")
-                for family, data in read_index(snapshot.directory)["families"].items():
+                for family, data in snapshot.index()["families"].items():
                     print(f"{family}: {data['analyzed']}/{data['active']} descriptions ({data['coverage']:.0%}).")
             else:
-                data = read_index(snapshot.directory)["families"][args.family]
+                data = snapshot.index()["families"][args.family]
                 print(json.dumps({
                     "schema_version": 1, "snapshot_sha": snapshot.sha, "as_of": snapshot.as_of,
                     "stale": snapshot.stale, "data": {

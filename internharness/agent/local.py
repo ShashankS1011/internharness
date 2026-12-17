@@ -6,7 +6,6 @@ import os
 import stat
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 
@@ -84,28 +83,9 @@ def json_bytes(value):
     return (json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
 
 
-def atomic_write(path: Path, data: bytes) -> None:
-    try:
-        mode = stat.S_IMODE(path.lstat().st_mode)
-    except FileNotFoundError:
-        mode = 0o600
-    with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
-            os.fchmod(stream.fileno(), mode)
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-            stream.close()
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
-
-
 @contextmanager
-def writer_lock(root: Path | int, name: str):
-    path, parent = (name, root) if isinstance(root, int) else (root / name, None)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=parent)
+def writer_lock(parent: int, name: str):
+    fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=parent)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError("Writer lock must be a regular file.")
