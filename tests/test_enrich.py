@@ -407,3 +407,30 @@ def test_enrich_throttles_incomplete_recheck_and_prunes_old_closed_cache():
         enrich_state(state, cache, observed_at="2026-12-16T15:05:00Z", transport=transport)
     )
     assert s3["requests"] == 1
+
+
+def test_fast_only_enrichment_leaves_stale_and_pending_workday_postings_untouched():
+    wd = _posting("workday:acme", "workday", "1", "Software Intern", "https://example.com/wd/1")
+    gh = _posting("greenhouse:acme", "greenhouse", "2", "Software Intern", "https://example.com/gh/2")
+    state = apply_poll(
+        empty_state(),
+        [_poll_result("workday:acme", "workday", [wd]), _poll_result("greenhouse:acme", "greenhouse", [gh])],
+        observed_at="2026-11-01T00:00:00Z",
+    )
+    fresh = _posting("workday:other", "workday", "3", "Data Intern", "https://example.com/wd/3")
+    state = apply_poll(
+        state, [_poll_result("workday:other", "workday", [fresh])], observed_at="2026-12-17T06:00:00Z",
+    )
+
+    def unexpected_request(request):
+        raise AssertionError(f"Unexpected request: {request.url}")
+
+    output, _, summary = asyncio.run(enrich_state(
+        state, {}, observed_at="2026-12-17T07:00:00Z", skip_workday=True,
+        transport=httpx.MockTransport(unexpected_request),
+    ))
+    assert output["postings"][wd["id"]] == state["postings"][wd["id"]]
+    assert output["postings"][fresh["id"]] == state["postings"][fresh["id"]]
+    assert output["postings"][gh["id"]]["closed_at"] == "2026-12-17T07:00:00Z"
+    assert summary["closed_stale"] == 1
+    assert summary["requests"] == 0

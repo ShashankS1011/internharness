@@ -1,5 +1,6 @@
 import pytest
 
+from internharness import cli
 from internharness.feed import build_feeds, validate_feed, validate_tags
 from internharness.state import STALE_DAYS, apply_poll, close_posting, close_stale_postings, empty_state, load_state
 
@@ -62,6 +63,32 @@ def test_reopen_preserves_first_seen():
     assert posting["last_seen_at"] == "2026-12-16T12:03:00Z"
     assert posting["missing_count"] == 0
     assert posting["closed_at"] is None
+
+
+def test_merge_leaves_absent_workday_board_and_posting_untouched(tmp_path):
+    board = "workday:example/wd5/careers"
+    row = ROW | {"id": f"{board}:R1", "ats": "workday"}
+    initial = apply_poll(
+        empty_state(),
+        [poll(True, [row], complete=False, board=board, ats="workday") | {"deep_cursors": {"intern": 120}}],
+        observed_at="2026-11-16T12:00:00Z",
+    )
+    state_path = tmp_path / "state.json"
+    fast_path = tmp_path / "fast.json"
+    feed_dir = tmp_path / "feed"
+    cli.write_json(state_path, initial)
+    cli.write_json(fast_path, {
+        "schema_version": 1,
+        "observed_at": "2026-12-16T12:00:00Z",
+        "results": [poll(True, [ROW])],
+    })
+
+    assert cli.main(["merge", str(fast_path), "--state", str(state_path), "--feed-dir", str(feed_dir)]) == 0
+
+    merged = load_state(state_path)
+    assert merged["boards"][board] == initial["boards"][board]
+    assert merged["postings"][row["id"]] == initial["postings"][row["id"]]
+    assert merged["postings"][ROW["id"]]["last_seen_at"] == "2026-12-16T12:00:00.000000Z"
 
 
 def test_feed_allowlist_and_today_et():

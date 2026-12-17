@@ -220,6 +220,7 @@ def run_enrich(args) -> None:
             budget_per_host=args.budget_per_host,
             max_requests=args.max_requests,
             registry_path=args.registry,
+            skip_workday=getattr(args, "skip_workday", False),
         )
     )
     save_cache(args.cache, new_cache)
@@ -293,6 +294,7 @@ def main(argv=None) -> int:
     enrich.add_argument("--registry", type=Path)
     enrich.add_argument("--budget-per-host", type=int, default=DETAIL_BUDGET_PER_HOST)
     enrich.add_argument("--max-requests", type=int)
+    enrich.add_argument("--skip-workday", action="store_true", help="Leave Workday postings untouched")
     enrich.set_defaults(run=run_enrich)
 
     stats = commands.add_parser("stats", help="Show registry and persisted posting counts")

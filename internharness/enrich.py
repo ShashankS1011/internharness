@@ -364,6 +364,7 @@ async def enrich_state(
     max_requests: int | None = None,
     registry_path: str | Path | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    skip_workday: bool = False,
 ) -> tuple[dict, dict[str, dict], dict]:
     """Fetch needed descriptions within host budgets, run rule tags, and check incomplete-board closures."""
     now_ts = observed_at or _now_utc()
@@ -377,10 +378,16 @@ async def enrich_state(
     except OSError:
         pass
 
-    closed_stale = close_stale_postings(out_state, observed_at=now_ts)
-
     boards_state = out_state.get("boards", {})
-    postings_state = out_state.get("postings", {})
+    all_postings = out_state.get("postings", {})
+    postings_state = all_postings
+    if skip_workday:
+        postings_state = {
+            pid: rec for pid, rec in all_postings.items() if rec["posting"]["ats"] != "workday"
+        }
+    closed_stale = close_stale_postings(
+        {"boards": boards_state, "postings": postings_state}, observed_at=now_ts
+    )
     now_dt = _parse_ts(now_ts)
     recheck_interval = timedelta(hours=DETAIL_CLOSURE_RECHECK_HOURS)
 
@@ -591,6 +598,8 @@ async def enrich_state(
     # Prune cached descriptions for removed postings or postings closed longer than CACHE_RETENTION_DAYS.
     retention_cutoff = timedelta(days=CACHE_RETENTION_DAYS)
     for pid in list(out_cache):
+        if pid in all_postings and pid not in postings_state:
+            continue
         rec = postings_state.get(pid)
         if rec is None:
             del out_cache[pid]

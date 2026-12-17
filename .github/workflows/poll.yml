@@ -2,8 +2,13 @@ name: Poll internship boards
 
 on:
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: '17 * * * *'
   workflow_dispatch:
+    inputs:
+      workday_urls:
+        description: JSON list of presigned Workday shard URLs
+        type: string
+        default: ''
 
 concurrency:
   group: internharness-poll
@@ -33,50 +38,8 @@ jobs:
           overwrite: true
           retention-days: 1
 
-  workday:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.11'
-      - run: python -m pip install .
-      - name: Fetch deep-sweep cursors from data branch if present
-        shell: bash
-        run: |
-          if git ls-remote --exit-code --heads origin refs/heads/data > /dev/null; then
-            git fetch --no-tags --depth=1 origin refs/heads/data:refs/remotes/origin/data
-            git show refs/remotes/origin/data:state.json > state.json 2>/dev/null || rm -f state.json
-          else
-            status=$?
-            if [ "$status" -ne 2 ]; then
-              exit "$status"
-            fi
-          fi
-          git config --local --unset-all http.https://github.com/.extraheader || true
-      - run: |
-          state_args=()
-          if [ -s state.json ]; then
-            state_args=(--state state.json)
-          fi
-          python -m internharness poll --ats workday --shard "$SHARD" --of 8 "${state_args[@]}" --out "shards/workday-$SHARD.json"
-        env:
-          SHARD: ${{ matrix.shard }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: poll-shard-workday-${{ matrix.shard }}
-          path: shards/workday-${{ matrix.shard }}.json
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 1
-
   merge:
-    needs: [fast, workday]
+    needs: [fast]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -89,9 +52,10 @@ jobs:
       - run: python -m pip install .
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: poll-shard-*
+          name: poll-shard-fast
           path: shards
-          merge-multiple: true
+      - name: Download Workday shards
+        run: python -m cloud.download_shards
       - name: Check out state branch
         shell: bash
         run: |
@@ -106,13 +70,12 @@ jobs:
             git worktree add --detach data HEAD
             git -C data switch --orphan data
           fi
-      - name: Merge all nine shards
+      - name: Merge current shards
         shell: bash
         run: |
-          shards=(shards/fast.json shards/workday-{0..7}.json)
-          for shard in "${shards[@]}"; do
-            test -s "$shard"
-          done
+          shopt -s nullglob
+          shards=(shards/fast.json shards/workday-[0-7].json)
+          test -s shards/fast.json
           seed_args=()
           if [ -s data/seed_history.json ]; then
             seed_args=(--seed-history data/seed_history.json)
@@ -121,7 +84,13 @@ jobs:
       - name: Enrich descriptions and apply rule tags
         shell: bash
         run: |
-          python -m internharness enrich --state data/state.json --cache data/state/descriptions.jsonl.gz --feed-dir site/feed --max-requests 600
+          shopt -s nullglob
+          workday_shards=(shards/workday-[0-7].json)
+          enrich_args=()
+          if [ "${#workday_shards[@]}" -eq 0 ]; then
+            enrich_args=(--skip-workday)
+          fi
+          python -m internharness enrich --state data/state.json --cache data/state/descriptions.jsonl.gz --feed-dir site/feed --max-requests 600 "${enrich_args[@]}"
       - name: Commit data branch with conflict retry
         shell: bash
         run: |
@@ -152,9 +121,14 @@ jobs:
                 if [ -s data/seed_history.json ]; then
                   seed_args=(--seed-history data/seed_history.json)
                 fi
-                shards=(shards/fast.json shards/workday-{0..7}.json)
-                python -m internharness merge "${shards[@]}" --state data/state.json --feed-dir site/feed "${seed_args[@]}"
-                python -m internharness enrich --state data/state.json --cache data/state/descriptions.jsonl.gz --feed-dir site/feed --max-requests 600
+                shopt -s nullglob
+                workday_shards=(shards/workday-[0-7].json)
+                enrich_args=()
+                if [ "${#workday_shards[@]}" -eq 0 ]; then
+                  enrich_args=(--skip-workday)
+                fi
+                python -m internharness merge shards/fast.json "${workday_shards[@]}" --state data/state.json --feed-dir site/feed "${seed_args[@]}"
+                python -m internharness enrich --state data/state.json --cache data/state/descriptions.jsonl.gz --feed-dir site/feed --max-requests 600 "${enrich_args[@]}"
                 cp site/feed/v1.json site/feed/new_today.json data/site/feed/
                 git -C data add -- state.json state/descriptions.jsonl.gz site/feed/v1.json site/feed/new_today.json
                 if git -C data diff --cached --quiet; then
