@@ -41,57 +41,92 @@ SKILLS = {
     for family, skills in VOCABULARIES.items()
 }
 
-# Headings may be standalone lines or start a line followed by a colon.
+# Headings may be standalone lines or introduce text on the same line.
+SECTION_TOPICS = r"education|qualifications?|requirements?|skills?(?:sets?)?|experiences?|knowledge|competencies|criteria"
+SECTION_LIST = (
+    rf"(?:{SECTION_TOPICS})(?:\s*,\s*(?:and\s+)?(?:{SECTION_TOPICS}))*"
+    rf"(?:\s+(?:and|&|/)\s+(?:{SECTION_TOPICS}))?"
+)
+MUST_HAVES = r"must[- ]haves?"
 CORE_HEADING = re.compile(
-    r"(?:basic |minimum |required |essential |mandatory |technical )?"
-    r"(?:qualifications?|requirements?|skills|experience|criteria)"
-    r"(?:\s+(?:and|&|/)\s+(?:education|qualifications?|requirements?|skills|experience))?"
-    r"|(?:what (?:you(?: will|['’]ll)? (?:bring|need|have)|we(?:['’]re| are) looking for)"
-    r"(?: (?:to the table|to succeed|to be successful|in this role))?)"
-    r"|(?:who you are|about you|your (?:background|profile|qualifications|skills)"
-    r"|(?:minimum|required) (?:education|education and experience|education, [\w ,&]+))", re.I,
+    rf"(?:(?:basic|minimum|core|key|required|essential|mandatory|technical|candidate|your) )*"
+    rf"(?:{SECTION_LIST}|qual requirements)(?: required| for (?:this|the) (?:position|role))?"
+    rf"(?:\s*\((?:{MUST_HAVES}|required)\))?"
+    r"|(?:what|who) we(?:['’]re| are) looking for|who are we looking for"
+    r"|what we (?:look for(?: in (?:a|our ideal) candidate)?|want from you|expect (?:from|of) you)"
+    r"|what you(?: will|['’]ll)? (?:bring|need|(?:already )?have)"
+    r"(?: (?:to the (?:table|team)|to succeed|to be successful|in this role))?"
+    r"|what makes you a (?:good|great|strong) fit"
+    r"|you(?:(?: might| would| could)(?: be)?|['’]d be| are|['’]re) a"
+    r"(?: good| great| strong)? fit,? if(?: you(?: have)?)?"
+    rf"|who you are|about you|your (?:background|profile|(?:present|current) skillset)"
+    rf"|track[- ]specific skills|ideal candidates?|you|required|essentials|{MUST_HAVES}"
+    r"|experience that matters most", re.I,
 )
 OPTIONAL_CUE = (
     r"preferred|desirable|nice[- ]to[- ]haves?|helpful(?: to have)?|"
     r"bonus(?: points)?(?: if you have)?|optional"
 )
 PREFERRED_HEADING = re.compile(
-    rf"(?:(?:{OPTIONAL_CUE}|desired|additional|ideal)\b"
-    r"(?:\s+(?:qualifications?|requirements?|skills?|experience|criteria|to have))?"
-    r"|(?:it would|it['’]d) be (?:nice|great) if(?: you)?|what sets you apart)"
-    r"(?:\s*\((?:optional|not required)\)|,?\s+but not required)?", re.I,
+    rf"(?:(?:education and )?(?:{OPTIONAL_CUE}|desired|additional|ideal)\b"
+    rf"(?:\s+(?:{SECTION_LIST}|to have))?"
+    r"|(?:it would|it['’]d) be (?:nice|great) if(?: you)?|what sets you apart"
+    r"|experience that(?: is|['’]s) (?:nice|great) to have"
+    r"|(?:these skills|it) would be (?:amazing|a plus)|good to have)"
+    r"(?:\s*\((?:optional|not required|nice[- ]to[- ]haves?|a plus)\)|,?\s+but not required)?", re.I,
 )
 OTHER_HEADING = re.compile(
     r"(?:[\w ]*\b(?:responsibilities|duties|benefits|perks|compensation|salary|pay range)"
-    r"(?: and [\w ]+)?|what you(?: will|['’]ll) "
-    r"(?:do|be doing|be responsible for|learn|gain|get|work on)"
+    r"(?: and [\w ]+)?|(?:base )?salary range|what you(?: will|['’]ll) (?:actually )?"
+    r"(?:do|be doing|be working on|be responsible for|learn(?: and achieve)?|gain|get(?: to work on)?|"
+    r"work on|leave with|look forward to(?: at .+)?)"
     r"|(?:your )?day[- ]to[- ]day|in this role|a day in the life|what to expect"
     r"|what we (?:offer|do)|(?:more )?about (?:us|the role|the (?:company|team|position)|this role)"
     r"|(?:role|job|position) (?:description|overview|summary)|overview|"
     r"[-\w ]+ (?:overview|description)|"
     r"how (?:you(?: will|['’]ll) (?:make an impact|contribute)|to apply)"
+    r"|(?:the )?impact you(?: will|['’]ll) (?:have|make)|the job|who we are"
+    r"|(?:your )?day[- ]to[- ]day will include|(?:our |the )?(?:tech stack|technology|"
+    r"(?:interview|hiring|application|recruitment) process)|the process|interviewing"
+    r"|examples of (?:the )?(?:work|projects) you (?:may|will|might) work on(?: include)?"
     r"|equal opportunity(?: employer)?|(?:additional|other) information|"
-    r"life at .+|why (?:join|work with|work at) .+)", re.I,
+    r"our commitment to (?:diversity|inclusion)(?: and inclusion)?|"
+    r"life at .+|why (?:join|work with|work at) .+|why you(?: will|['’]ll) love it here"
+    r"|(?:primary )?location|logistics|compliance)", re.I,
 )
 HEADINGS = ((PREFERRED_HEADING, "preferred"), (CORE_HEADING, "core"), (OTHER_HEADING, "other"))
-BULLET = re.compile(r"^\s*(?:[-*+•▪◦‣–—]\s+|\d+[.)]\s+)")
-INLINE_BULLET = re.compile(r"\s+[•▪◦‣]\s+")
-CLAUSE_BOUNDARY = re.compile(r";\s*|(?<!\b[A-Z]\.)(?<=[.!?])\s+(?=[A-Z])")
+BULLET = re.compile(r"^\s*(?:[•▪◦‣●○∙·►・※]\s*|[-*+–—]\s+|\d+\.\s+|\d+\)\s*)")
+INLINE_BULLET = re.compile(r"(?<=\S)[ \t]*[•▪◦‣●○∙►・][ \t]*")
+HEADING_SEPARATOR = re.compile(r"[:：]|\s+[—–|]\s+")
+HEADING_MARKS = " \t#*_\u200b\u200e\u200f\ufeff"
+CLAUSE_BOUNDARY = re.compile(r";\s*|(?<!\b[A-Z]\.)(?<!\b[eE]\.g\.)(?<!\b[iI]\.e\.)(?<=[.!?])\s+(?=[A-Z])")
 MODAL_BREAK = re.compile(r"(?:,\s+(?:(?:and|but)\s+)?|\s+(?:and|but)\s+)(?:with\s+)?", re.I)
 QUALIFIER = re.compile(
-    r"^(?:(?:requires?|we (?:require|seek|expect)|(?:you|candidates|applicants) "
-    r"(?:must(?: have)?|(?:should|need to) have)|must have)\s+"
-    r"|(?:minimum(?: of)?\s+)?(?:[\d+–-]+\s+(?:years?|months?)(?:\s+of)?\s+)?"
-    r"(?:(?:prior |hands-on |practical |professional |working )?"
+    r"^(?:(?:requires?|(?:this|the) (?:role|job|position) requires|we require|"
+    r"(?:you|candidates|applicants) (?:must(?: have)?|(?:should|need to) have)|"
+    r"must (?:have|demonstrate|know|be (?:proficient|familiar|fluent|skilled) (?:in|with|using)))\s+"
+    r"|(?:you (?:have|bring) |have )?(?:an? )?(?:minimum(?: of)?\s+)?"
+    r"(?:[\d+–-]+\s+(?:years?|months?)(?:\s+of)?\s+)?"
+    r"(?:(?:(?:some|prior|hands-on|practical|professional|working|demonstrated|proven|"
+    r"basic|good|deep|strong|solid) )*"
     r"(?:experience|knowledge|proficiency|fluency|familiarity|competence|expertise|skills?)"
-    r"(?:\s+\w+ly)?\s+(?:with|in|of|using|writing|building|developing)\b"
+    r"(?:\s+\w+ly)?\s+(?:working\s+)?"
+    r"(?:with|in|of|using|writing|building|developing|programming|training|implementing)\b"
     r"|(?:demonstrated )?(?:ability|ability and willingness) to\b)"
-    r"|(?:(?:a )?(?:strong|solid|basic|working|practical|good) )?"
-    r"(?:understanding|command|background) (?:of|in)\b"
+    r"|(?:(?:a )?(?:strong|solid|basic|working|practical|good|deep) )?"
+    r"(?:understanding|command|background|foundations?) (?:of|in)\b"
     r"|(?:proficient|fluent|familiar|skilled|comfortable) (?:in|with|using)\b)", re.I,
+)
+STRONG_SKILL = re.compile(r"^(?:you have |have )?(?:a )?(?:strong|solid)\s+", re.I)
+SKILL_NOUN = re.compile(
+    r"^(?:[\w-]+ ){0,7}(?:programming|coding|skills?|knowledge|experience|proficiency)\b", re.I,
 )
 REQUIRED = re.compile(
     r"\b(?:(?<!as )required|mandatory|must[- ]have|(?:is|are) a (?:must|requirement))\b", re.I,
+)
+REQUIRED_END = re.compile(
+    r"\b(?:(?<!as )required|mandatory|(?:is|are) a (?:must|requirement))"
+    r"[\s.!?)]*$", re.I,
 )
 PREFERRED = re.compile(
     rf"\b(?:{OPTIONAL_CUE}|prefer|preferably|"
@@ -105,7 +140,11 @@ NEGATED = re.compile(
     r"requirements?|need|[\w+]+\s+(?:experience|knowledge)))", re.I,
 )
 DUTY = re.compile(
-    r"^(?:you(?: will|['’]ll| would)\b|we (?:provide|offer)\b|"
+    r"^(?:you(?: will|['’]ll| would)\b|we (?:provide|offer|use|work|build)\b|"
+    r"(?:our|the) (?:team|company|internship|program) (?:uses?|offers?|provides?|builds?|works?)\b|"
+    r"(?:gain|receive|develop|build) (?:hands-on |practical )?(?:experience|skills)\b|"
+    r"(?:an? )?(?:opportunity|chance) to\b|"
+    r"(?:our |the )?(?:team|company) (?:has|have)\b|"
     r"(?:(?:we|this role|(?:our |the )?(?:interns?|teams?|engineers?)) (?:will |would )?)?"
     r"(?:build|develop|use|work|write|design|create|maintain|implement|support|manage|"
     r"collaborate|contribute|assist|help|learn|gain)s?\b|responsible for\b)", re.I,
@@ -200,14 +239,14 @@ def _language(text: str) -> str:
 
 
 def _heading(line: str) -> tuple[str, str, str] | None:
-    name, separator, rest = line.partition(":")
-    if not separator:
-        name, separator, rest = line.partition(" — ")
     # Markdown decorations are recognized without altering qualification quotes.
-    name = name.strip().strip("#* _").strip()
+    separator = HEADING_SEPARATOR.search(line)
+    name = line[:separator.start()] if separator else line
+    rest = line[separator.end():] if separator else ""
+    name = " ".join(name.strip(HEADING_MARKS).rstrip(".…!?").split())
     for pattern, kind in HEADINGS:
         if pattern.fullmatch(name):
-            if separator == ":" and line.startswith("**") and rest.startswith("**"):
+            if line.startswith(("**", "__")) and rest.startswith(line[:2]):
                 rest = rest[2:]
             return kind, name, rest.strip()
     if re.match(r"^#{1,6}\s", line):
@@ -287,7 +326,7 @@ def _qualifications(text: str, skills: re.Pattern):
     heading = scope = ""
     for line in _line_spans(text):
         for item in INLINE_BULLET.split(line):
-            item = BULLET.sub("", item, count=1)
+            item = BULLET.sub("", item.lstrip(" \t\u200b\u200e\u200f\ufeff"), count=1)
             section = _heading(item)
             if section is not None:
                 scope, heading, item = section
@@ -305,9 +344,11 @@ def _qualifications(text: str, skills: re.Pattern):
                     continue
                 if preferred:
                     kind = "preferred"
-                elif REQUIRED.search(quote):
+                elif REQUIRED.search(quote) and (
+                    scope in {"core", "preferred"} or REQUIRED_END.search(quote)
+                ):
                     kind = "core"
-                elif scope in {"core", "preferred"} or QUALIFIER.match(quote):
+                elif scope in {"core", "preferred"} or _has_requirement_cue(quote, skills):
                     kind = scope or "core"
                 else:
                     continue
@@ -323,6 +364,7 @@ def _hits(skills: re.Pattern, clause: str) -> list[re.Match]:
             or not any(start <= match.start() < end for start, end in unrelated_testing))
         and (match.lastgroup != "r"
              or R_PREFIX.search(clause[:match.start()]) and R_SUFFIX.match(clause[match.end():]))
+                item = BULLET.sub("", item, count=1)
     ]
 
 
@@ -358,6 +400,16 @@ def _choice_skills(clause: str, skills: re.Pattern, explicit: re.Match | None) -
         if index < len(arms) - 1 and after.strip(".,;)* "):
             return None
         if index == len(arms) - 1 and not CHOICE_SUFFIX.match(after):
+def _has_requirement_cue(quote: str, skills: re.Pattern) -> bool:
+    if QUALIFIER.match(quote):
+        return True
+    strong = STRONG_SKILL.match(quote)
+    if not strong:
+        return False
+    rest = quote[strong.end():]
+    return bool(_hits(skills, rest) and (skills.match(rest) or SKILL_NOUN.search(rest)))
+
+
             return None
         choices.append(hit.lastgroup)
     return tuple(dict.fromkeys(choices)) if len(set(choices)) > 1 else None
