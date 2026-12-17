@@ -15,7 +15,7 @@ def _index(text):
     ("Proficiency in SQL and Python", " and ",
      "at least one tool such as Java or C++.", ["java", "cpp"]),
     ("Proficiency in SQL and Python", ", and ",
-     "one or more programming languages, such as Java, Go, or C++.", ["java", "cpp"]),
+     "one or more programming languages, such as Java, Go, or C++.", ["java", "go", "cpp"]),
     ("Proficiency in SQL and Python", " plus ",
      "a container tool (Docker, Podman, etc.).", ["docker"]),
     ("Proficiency in SQL and Python", " and ",
@@ -79,7 +79,7 @@ def test_generic_technology_examples_do_not_become_core(intro):
     text = f"Qualifications\n{quote}"
     evidence = _index(text)["requirements"]["example"]
     assert [(row["skill"], row["alternative"], row["quote"]) for row in evidence] == [
-        (skill, True, quote) for skill in ("cpp", "python", "java")
+        (skill, True, quote) for skill in ("cpp", "python", "csharp", "java")
     ]
     assert len({row["group_id"] for row in evidence}) == 1
     assert all(row["quote"] in text for row in evidence)

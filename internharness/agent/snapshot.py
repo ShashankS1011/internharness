@@ -29,6 +29,8 @@ RAW = "https://raw.githubusercontent.com/arnoldokoye/internharness"
 FEED_FILE = "v1.json"
 DESCRIPTIONS_FILE = "descriptions.jsonl.gz"
 INDEX_FILE = "index.json"
+INDEX_VERSION = 2
+_INDEX_CACHE: dict[tuple[str, str | None], dict] = {}
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 ETAG = re.compile(r'(?:W/)?"[0-9a-f]{32,128}"')
@@ -138,7 +140,21 @@ class Snapshot:
                         break
 
     def index(self) -> dict:
-        return json.loads(self._read(INDEX_FILE, self.index_digest))
+        data = json.loads(self._read(INDEX_FILE, self.index_digest))
+        if data.get("index_version") == INDEX_VERSION or not self.descriptions_available:
+            return data
+        key = (self.feed_digest, self.descriptions_digest)
+        cached = _INDEX_CACHE.get(key)
+        if cached is not None:
+            return cached
+        feed = self.feed()
+        descriptions_raw = self._read(DESCRIPTIONS_FILE, self.descriptions_digest, limit=MAX_GZIP)
+        descriptions = read_descriptions(descriptions_raw, {row["id"] for row in feed["postings"]})
+        rebuilt = {"schema_version": 1, "index_version": INDEX_VERSION, **build_index(feed, descriptions)}
+        if len(_INDEX_CACHE) >= 8:
+            _INDEX_CACHE.clear()
+        _INDEX_CACHE[key] = rebuilt
+        return rebuilt
 
     def feed(self) -> dict:
         return json.loads(self._read(FEED_FILE, self.feed_digest, limit=MAX_FEED))
@@ -272,7 +288,7 @@ def _publish(cache, sha, feed_raw, descriptions_raw, feed, descriptions):
     files = {
         FEED_FILE: feed_raw,
         INDEX_FILE: json_bytes({
-            "schema_version": 1, **build_index(feed, descriptions),
+            "schema_version": 1, "index_version": INDEX_VERSION, **build_index(feed, descriptions),
         }),
     }
     if complete:

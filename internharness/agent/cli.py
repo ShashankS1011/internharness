@@ -58,10 +58,18 @@ def _parser():
     intake = commands.add_parser("intake", help="Save a profile and optionally propose exact story claims.")
     intake.add_argument("--family", choices=FAMILIES)
     intake.add_argument("--weekly-hours", type=int)
-    intake.add_argument("--citizenship", choices=("us_citizen", "non_us_citizen", "unknown"))
+    intake.add_argument("--citizenship", choices=("us_citizen", "us_permanent_resident", "non_us_citizen", "unknown"))
     intake.add_argument("--needs-sponsorship", choices=("yes", "no", "unknown"))
     intake.add_argument("--class-year", help="Graduation year, or unknown.")
     intake.add_argument("--degree", choices=(*DEGREE_ORDER, "unknown"))
+    intake.add_argument("--major", help="Academic major, or unknown.")
+    intake.add_argument("--graduation", help="Expected graduation YYYY-MM, or unknown.")
+    intake.add_argument("--country", help="Applicant country (e.g. US), or unknown.")
+    intake.add_argument("--state", help="Applicant state or region, or unknown.")
+    intake.add_argument("--city", help="Applicant city, or unknown.")
+    intake.add_argument("--relocate", choices=("us", "state", "none", "unknown"))
+    intake.add_argument("--language", action="append", default=None, help="Spoken language (repeat), or unknown.")
+    intake.add_argument("--gpa", help="Numeric GPA, or unknown.")
     sources = intake.add_mutually_exclusive_group()
     sources.add_argument("--source", help="Pasted excerpt. Use --source-stdin to keep it out of shell history.")
     sources.add_argument("--source-stdin", action="store_true", help="Read a pasted excerpt from stdin.")
@@ -97,7 +105,7 @@ def _parser():
 
 
 def _intake(store, args):
-    from .demand import VOCABULARIES
+    from .demand import ALL_SKILLS
 
     profile = store.read("profile")
     fields = {}
@@ -108,7 +116,7 @@ def _intake(store, args):
             raise ValueError("INVALID_INPUT: Weekly hours must be between 0 and 168.")
         fields["weekly_hours"] = args.weekly_hours
     eligibility = {}
-    for key in ("citizenship", "needs_sponsorship", "class_year", "degree"):
+    for key in ("citizenship", "needs_sponsorship", "class_year", "degree", "major", "graduation", "relocate", "gpa"):
         value = getattr(args, key)
         if value is not None:
             if value == "unknown":
@@ -122,7 +130,28 @@ def _intake(store, args):
                     raise ValueError("INVALID_INPUT: Enter a four-digit graduation year.")
             elif key == "needs_sponsorship":
                 value = value == "yes"
+            elif key == "gpa":
+                try:
+                    value = float(value)
+                except ValueError:
+                    raise ValueError("INVALID_INPUT: Enter a numeric GPA.") from None
             eligibility[key] = value
+    loc_updates = {}
+    for loc_key in ("country", "state", "city"):
+        val = getattr(args, loc_key)
+        if val is not None:
+            loc_updates[loc_key] = None if val == "unknown" else val
+    if loc_updates:
+        existing_loc = profile.get("eligibility", {}).get("location")
+        merged_loc = {**(existing_loc if isinstance(existing_loc, dict) else {}), **loc_updates}
+        eligibility["location"] = None if all(v is None for v in merged_loc.values()) else {
+            k: v for k, v in merged_loc.items() if v is not None
+        }
+    if args.language is not None:
+        if args.language == ["unknown"]:
+            eligibility["languages"] = None
+        else:
+            eligibility["languages"] = [lang.strip() for lang in args.language if lang.strip() and lang != "unknown"]
     if eligibility:
         fields["eligibility"] = eligibility
     if any(not claim.strip() for claim in args.claim):
@@ -130,9 +159,8 @@ def _intake(store, args):
     family = args.family or profile.get("target_family")
     if family is not None and (not isinstance(family, str) or family not in FAMILIES):
         raise ValueError("INVALID_INPUT: Choose a target family with ih intake --family.")
-    skills = VOCABULARIES[family] if family else set().union(*VOCABULARIES.values())
-    if not set(args.skill).issubset(skills):
-        raise ValueError("INVALID_INPUT: Choose canonical skill IDs for your target family.")
+    if not set(args.skill).issubset(ALL_SKILLS):
+        raise ValueError("INVALID_INPUT: Choose canonical skill IDs from the shared vocabulary.")
     locator = args.source_locator
     source = sys.stdin.read(1_000_001) if args.source_stdin else args.source
     if source is not None:

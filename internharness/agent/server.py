@@ -81,11 +81,18 @@ TAGS = obj({
     })
     for name in TAG_KEYS
 }, required=[])
+LOCATION = optional({"country": NULLABLE_STRING, "state": NULLABLE_STRING, "city": NULLABLE_STRING})
 ELIGIBILITY = optional({
-    "citizenship": enum("us_citizen", "non_us_citizen", None),
+    "citizenship": enum("us_citizen", "us_permanent_resident", "non_us_citizen", None),
     "needs_sponsorship": {"type": ["boolean", "null"]},
     "class_year": {"type": ["integer", "null"], "minimum": 1900, "maximum": 2200},
     "degree": enum(*DEGREE_ORDER, None),
+    "major": NULLABLE_STRING,
+    "graduation": {"type": ["string", "null"], "pattern": "^\\d{4}-(?:0[1-9]|1[0-2])$"},
+    "location": {"anyOf": [LOCATION, {"type": "null"}]},
+    "relocate": enum("us", "state", "none", None),
+    "languages": {"anyOf": [array(NONEMPTY), {"type": "null"}]},
+    "gpa": {"type": ["number", "null"], "minimum": 0, "maximum": 100},
 })
 PROFILE_FIELDS = {
     "target_family": FAMILY, "weekly_hours": {"type": "integer", "minimum": 0, "maximum": 168},
@@ -142,16 +149,19 @@ MATCH_ENTRY = obj({
     })),
     "effective_date": NULLABLE_STRING, "date_basis": enum("ats", "first_seen_exact", "unknown"),
     "covered_core": COUNT, "total_core": COUNT, "score": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
+    "score_basis": enum("core_shrinkage", "fallback_mentions", "insufficient_text"),
+    "fit_basis": STRING,
     "matched_skills": array(STRING), "missing_skills": array(STRING),
+    "fallback_matched": array(STRING), "fallback_missing": array(STRING),
 })
 COMPACT_MATCH_ENTRY = obj({
     "posting_id": STRING, "company": STRING, "title": STRING, "url": STRING,
     "eligibility_status": ELIGIBILITY_STATUS, "reason": STRING, "date": STRING,
-    "covered_core": COUNT, "total_core": COUNT,
+    "covered_core": COUNT, "total_core": COUNT, "fit_basis": STRING,
     "missing_skills": array(STRING), "matched_skills": array(STRING),
 }, required=[
     "posting_id", "company", "title", "url", "eligibility_status",
-    "reason", "date", "covered_core", "total_core", "missing_skills",
+    "reason", "date", "covered_core", "total_core", "fit_basis", "missing_skills",
 ])
 
 
@@ -333,6 +343,7 @@ def _compact_match_entry(item):
         "date": f"{date}/{item['date_basis']}" if date else item["date_basis"],
         "covered_core": item["covered_core"],
         "total_core": item["total_core"],
+        "fit_basis": item["fit_basis"],
         "missing_skills": item["missing_skills"],
     }
     if item["matched_skills"]:
@@ -349,7 +360,7 @@ def _format_compact_match(queue, excluded_count):
             if item.get("matched_skills"):
                 cov += f" matched:{','.join(item['matched_skills'])}"
         else:
-            cov = "core 0/0 (unscored)"
+            cov = f"core 0/0 ({item['fit_basis']})"
         link = f" ({item['url']})" if item["url"] else ""
         elig = f"{item['eligibility_status']}: {item['reason']}" if item["reason"] else item["eligibility_status"]
         lines.append(
@@ -508,8 +519,8 @@ def create_server(root: Path, registrations=PUBLIC_TOOLS + PRIVATE_TOOLS):
     tools = {tool.name: tool for tool in registrations}
     definitions = {name: tool.definition() for name, tool in tools.items()}
     validators = {
-        name: Draft202012Validator(definition.inputSchema)
-        for name, definition in definitions.items()
+        name: Draft202012Validator(tool.inputs)
+        for name, tool in tools.items()
     }
     output_validators = {
         name: Draft202012Validator(tool.output_schema())

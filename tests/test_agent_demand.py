@@ -96,7 +96,8 @@ def test_counts_and_exact_quotes(qualifications):
     assert counts("swe", "react") == (0, 1, 0, 0.0)
     assert counts("swe", "git") == (1, 0, 0, 0.5)
     assert counts("swe", "linux") == (0, 1, 0, 0.0)
-    assert counts("swe", "typescript") == counts("swe", "sql") == (0, 0, 0, 0.0)
+    assert counts("swe", "typescript") == (0, 0, 1, 0.0)
+    assert counts("swe", "sql") == (0, 0, 0, 0.0)
     assert counts("data", "r") == counts("data", "tableau") == (1, 0, 0, 1.0)
     assert counts("data", "excel") == counts("data", "power_bi") == (0, 1, 0, 0.0)
     assert counts("data", "spark") == (0, 0, 0, 0.0)
@@ -106,10 +107,13 @@ def test_counts_and_exact_quotes(qualifications):
     assert set(result["requirements"]) == {"swe-1", "data-1", "ml-1"}
 
     choice = [ev for ev in result["requirements"]["swe-1"] if ev["alternative"]]
-    assert len({ev["group_id"] for ev in choice}) == 1
-    assert {ev["quote"] for ev in choice} == {"Some experience with Python,\nJava, or C++."}
+    assert len({ev["group_id"] for ev in choice}) == 2
+    assert {ev["quote"] for ev in choice} == {
+        "Some experience with Python,\nJava, or C++.",
+        "Go or TypeScript is required.",
+    }
     assert {ev["kind"] for ev in choice} == {"core"}
-    assert [entry["quote"] for entry in result["review"]["swe-1"]] == ["Go or TypeScript is required."]
+    assert "swe-1" not in result["review"]
 
     examples = [ev for family in reports.values() for skill in family["skills"] for ev in skill["examples"]]
     evidence = examples + [ev for rows in result["requirements"].values() for ev in rows]
@@ -261,10 +265,11 @@ def test_choice_keeps_requirements_before_and_after_the_list():
 
 
 @pytest.mark.parametrize(("quote", "expected"), [
-    ("Experience with at least one cloud provider (AWS, GCP, Azure, etc.)", []),
-    ("Fluency in one or more programming languages (Java, Go, C++)", ["java", "cpp"]),
+    ("Experience with at least one cloud provider (AWS, GCP, Azure, etc.)", ["aws", "gcp", "azure"]),
+    ("Experience with at least one unmapped tool (Podman, Nomad, etc.)", []),
+    ("Fluency in one or more programming languages (Java, Go, C++)", ["java", "go", "cpp"]),
     ("Knowledge of any modern frontend framework (React, Vue, or Svelte)", ["react"]),
-    ("Proficiency in a scripting language such as Python, Ruby, or Bash", ["python"]),
+    ("Proficiency in a scripting language such as Python, Ruby, or Bash", ["python", "bash"]),
     ("Experience with a container tool (Docker, Podman, etc.)", ["docker"]),
     ("Experience with a programming language (Java, Python or similar)", ["java", "python"]),
     ("Proficiency in a scripting language such as Python, Ruby, and the like", ["python"]),
