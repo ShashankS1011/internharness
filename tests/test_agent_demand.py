@@ -1,0 +1,193 @@
+import hashlib
+
+import pytest
+
+from internharness.agent.demand import FAMILIES, VOCABULARIES, build_index, safe_url
+from internharness.classifiers import role
+
+
+def posting(posting_id, family, employer="Example Employer", url="https://example.org/intern"):
+    return {"id": posting_id, "role_family": family, "company": employer, "url": url}
+
+
+def description(posting_id, text):
+    return {"id": posting_id, "text": text, "sha256": hashlib.sha256(text.encode()).hexdigest()}
+
+
+@pytest.fixture
+def qualifications():
+    texts = {
+        "swe-1": (
+            "Responsibilities\nWork with Docker and React to ship services.\n"
+            "**Required Qualifications:**\n"
+            "• Experience with Python and REST APIs.\n"
+            "• Experience with Python and REST APIs.\n"
+            "• Experience with JavaScript and writing unit tests.\n"
+            "• Some experience with Python,\nJava, or C++.\n"
+            "• Go or TypeScript is required.\n"
+            "• Git is required, Linux is a plus.\n"
+            "• No prior experience with Docker is required.\n"
+            "Preferred Qualifications\nPython, React.js, Docker, and SQLite.\n"
+            "Benefits\nExperience with SQL is required to do this other thing.\n"
+        ),
+        "data-1": (
+            "What you’ll bring\n"
+            "- Proficiency in SQL, R and Python.\n"
+            "- Ability to excel at teamwork and work in R&D.\n"
+            "- Experience with spreadsheets and Tableau.\n"
+            "Nice to have: Microsoft Excel, Power BI, and applied statistics.\n"
+            "How to apply\nExperience with Apache Spark is preferred.\n"
+        ),
+        "ml-1": (
+            "Minimum Qualifications\n"
+            "Experience with PyTorch, TensorFlow, or JAX.\n"
+            "Python is required.\n"
+            "Familiarity with scikit-learn and C++.\n"
+            "Preferred\nExperience with Hugging Face and Docker.\n"
+        ),
+        "data-2": "Requisitos: experiencia en el análisis de datos con SQL y Python.",
+        "ml-2": "応募資格：機械学習の経験があること。Pythonを使用した開発経験。",
+        "swe-2": "This job requires familiarity with Linux.",
+        "swe-3": "What we offer\nFree software testing tools and Java training.",
+        "swe-4": "",
+        "swe-closed": "Required qualifications\nDocker and Linux experience.",
+        "other": "Required skills\nSQL and Excel.",
+    }
+    family = [
+        ("swe-1", "CS"), ("data-1", "Data"), ("ml-1", "AI/ML"), ("data-2", "Data"),
+        ("ml-2", "AI/ML"), ("swe-2", "CS"), ("swe-3", "CS"), ("swe-4", "CS"),
+        ("swe-5", "CS"), ("other", "Other"),
+    ]
+    feed = {"postings": [posting(pid, label) for pid, label in family]}
+    descriptions = {pid: description(pid, text) for pid, text in texts.items()}
+    descriptions["swe-2"]["sha256"] = "0" * 64
+    return feed, descriptions
+
+
+def test_publisher_family_labels():
+    assert FAMILIES == {
+        "swe": role("Software Engineering Intern"),
+        "data": role("Data Analytics Intern"),
+        "ai_ml": role("Machine Learning Intern"),
+    }
+    assert [len(skills) for skills in VOCABULARIES.values()] == [12, 10, 10]
+
+
+def test_counts_and_exact_quotes(qualifications):
+    feed, descriptions = qualifications
+    result = build_index(feed, descriptions)
+    reports = result["families"]
+    swe = reports["swe"]
+    assert [swe[k] for k in ("active", "analyzed", "missing", "unreadable", "non_english")] == [5, 2, 1, 2, 0]
+    assert [swe[k] for k in ("employers", "employer_concentration", "coverage", "limited")] == [1, 1.0, 0.4, True]
+    assert [reports[family]["non_english"] for family in ("data", "ai_ml")] == [1, 1]
+
+    def counts(family, skill):
+        entry = next(row for row in reports[family]["skills"] if row["skill"] == skill)
+        return tuple(entry[k] for k in ("core", "preferred", "alternative", "core_rate"))
+
+    assert counts("swe", "python") == (1, 0, 1, 0.5)
+    assert counts("swe", "java") == (0, 0, 1, 0.0)
+    assert counts("swe", "cpp") == (0, 0, 1, 0.0)
+    assert counts("swe", "javascript") == (1, 0, 0, 0.5)
+    assert counts("swe", "rest_api") == (1, 0, 0, 0.5)
+    assert counts("swe", "testing") == (1, 0, 0, 0.5)
+    assert counts("swe", "docker") == (0, 1, 0, 0.0)
+    assert counts("swe", "react") == (0, 1, 0, 0.0)
+    assert counts("swe", "git") == (1, 0, 0, 0.5)
+    assert counts("swe", "linux") == (0, 1, 0, 0.0)
+    assert counts("swe", "typescript") == counts("swe", "sql") == (0, 0, 0, 0.0)
+    assert counts("data", "r") == counts("data", "tableau") == (1, 0, 0, 1.0)
+    assert counts("data", "excel") == counts("data", "power_bi") == (0, 1, 0, 0.0)
+    assert counts("data", "spark") == (0, 0, 0, 0.0)
+    assert counts("ai_ml", "pytorch") == counts("ai_ml", "tensorflow") == counts("ai_ml", "jax") == (0, 0, 1, 0.0)
+    assert counts("ai_ml", "scikit_learn") == (1, 0, 0, 1.0)
+    assert counts("ai_ml", "huggingface") == (0, 1, 0, 0.0)
+    assert set(result["requirements"]) == {"swe-1", "data-1", "ml-1"}
+
+    choice = [ev for ev in result["requirements"]["swe-1"] if ev["alternative"]]
+    assert len({ev["group_id"] for ev in choice}) == 1
+    assert {ev["quote"] for ev in choice} == {"Some experience with Python,\nJava, or C++."}
+    assert {ev["kind"] for ev in choice} == {"core"}
+    assert [entry["quote"] for entry in result["review"]["swe-1"]] == ["Go or TypeScript is required."]
+
+    examples = [ev for family in reports.values() for skill in family["skills"] for ev in skill["examples"]]
+    evidence = examples + [ev for rows in result["requirements"].values() for ev in rows]
+    for entry in evidence:
+        source = descriptions[entry["posting_id"]]
+        assert entry["quote"] in source["text"]
+        assert entry["description_sha256"] == source["sha256"]
+    for posting_id, rows in result["review"].items():
+        assert all(row["quote"] in descriptions[posting_id]["text"] for row in rows)
+
+
+def test_independent_clauses_and_repeated_choices():
+    text = (
+        "Technical skills and experience — Python 3, Java, or C++ and familiarity with Git.\n"
+        "Experience with Python/Java.\n"
+        "Experience with CI/CD and Docker.\n"
+        "Experience with Linux but no previous Python experience is required.\n"
+        "Minimum qualifications: Experience with drug testing and automated testing."
+    )
+    result = build_index(
+        {"postings": [posting("example", "CS")]},
+        {"example": description("example", text)},
+    )
+    evidence = result["requirements"]["example"]
+    assert all(entry["quote"] in text for entry in evidence)
+    assert {ev["skill"] for ev in evidence if not ev["alternative"]} == {"git", "docker", "linux", "testing"}
+    choices = [ev for ev in evidence if ev["skill"] == "python"]
+    assert len(choices) == 2
+    assert len({ev["group_id"] for ev in choices}) == 2
+    skill = next(entry for entry in result["families"]["swe"]["skills"] if entry["skill"] == "python")
+    assert skill["alternative"] == 1
+
+
+def test_r_needs_language_or_qualification_context():
+    text = (
+        "Qualifications\n"
+        "R. Doe is the hiring manager.\n"
+        "R is the name of our team.\n"
+        "Team R produces research.\n"
+        "Our R&D team is responsible for unit testing.\n"
+        "Use R to build dashboards.\n"
+        "Working knowledge of R is required."
+    )
+    result = build_index(
+        {"postings": [posting("example", "Data")]},
+        {"example": description("example", text)},
+    )
+    assert [(ev["skill"], ev["quote"]) for ev in result["requirements"]["example"]] == [
+        ("r", "Working knowledge of R is required.")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("analyzed", "employers", "limited"),
+    [(20, 5, False), (19, 5, True), (20, 4, True)],
+)
+def test_coverage_floor_is_independent_per_family(analyzed, employers, limited):
+    feed = {"postings": [
+        posting(f"swe-{i}", "CS", f"Company {i % employers}") for i in range(50)
+    ] + [
+        posting(f"data-{i}", "Data", f"Company {i % employers}") for i in range(20)
+    ]}
+    descriptions = {
+        p["id"]: description(p["id"], "Qualifications\nExperience with Python.")
+        for p in feed["postings"][:analyzed] + feed["postings"][50:]
+    }
+    reports = build_index(feed, descriptions)["families"]
+    assert reports["swe"]["analyzed"] == analyzed
+    assert reports["swe"]["employers"] == employers
+    assert reports["swe"]["limited"] is limited
+    assert reports["data"]["limited"] is (employers < 5)
+    assert reports["ai_ml"]["limited"] is True
+
+
+@pytest.mark.parametrize("url", ["javascript:alert(1)", "file:///tmp/hidden", "//example.com",
+                                "http://[broken", "https://name@example.com", "https://exa\nmple.com"])
+def test_unsafe_urls_not_displayed(url):
+    assert safe_url(url) == ""
+    feed = {"postings": [posting("one", "CS", url=url)]}
+    records = {"one": description("one", "Qualifications\nPython is required.")}
+    assert build_index(feed, records)["requirements"]["one"][0]["url"] == ""
