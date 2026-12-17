@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import stat
 from pathlib import Path
 from time import monotonic
@@ -7,6 +8,7 @@ from time import monotonic
 import pytest
 
 from internharness.agent import local, store
+from internharness.agent.cli import main
 from internharness.agent.store import Store, confirmed_stories, stories_digest
 
 
@@ -187,6 +189,21 @@ def test_confirmation_and_packet_fingerprints_follow_story_edits(tmp_path):
     assert stories_digest(private.read("stories")) != private.packet_fingerprints()["posting"]
     with pytest.raises(ValueError, match="NOT_FOUND"):
         private.confirm(proposal["proposal_id"])
+
+
+def test_proposal_confirmation_command_uses_workspace_with_spaces(tmp_path, monkeypatch):
+    private = Store(tmp_path / "student workspace")
+    inherited = tmp_path / "inherited"
+    monkeypatch.setenv("IH_HOME", str(inherited))
+    proposal = private.propose(
+        "source", "Class project", "Context", "Action", None, ["I ran the test."], [], "demonstrated",
+    )
+
+    command = shlex.split(proposal["confirm_command"])
+    assert command == ["ih", "--root", str(private.root), "confirm", proposal["proposal_id"]]
+    assert main(command[1:]) == 0
+    assert confirmed_stories(private.read("stories"))[0]["story_id"] == proposal["proposal_id"]
+    assert not inherited.exists()
 
 
 def test_empty_and_corrupted_claim_records_fail_before_grounding(tmp_path):

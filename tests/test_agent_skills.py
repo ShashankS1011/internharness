@@ -48,7 +48,7 @@ def test_skill_contract(name):
 
     assert body.count(STUDENT_SUBMITS) == 1
     assert not EXTERNAL_ACTION.search(body.replace(STUDENT_SUBMITS, ""))
-    assert "`ih confirm <id>`" in body
+    assert "`ih --root <workspace> confirm <id>`" in body
 
 
 def test_prep_references_local_worksheets():

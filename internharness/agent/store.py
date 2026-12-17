@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shlex
 import stat
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -297,7 +298,10 @@ class Store:
             document["stories"].append(story)
             _stories(document)
             _write_file(directory, DOCUMENTS["stories"], _encode(document))
-        return {"proposal_id": story_id, "status": "pending", "confirm_command": f"ih confirm {story_id}"}
+        return {
+            "proposal_id": story_id, "status": "pending",
+            "confirm_command": shlex.join(["ih", "--root", str(self.root), "confirm", story_id]),
+        }
 
     def confirm(self, proposal_id):
         """Promote a proposal after explicit invocation of the CLI command."""
