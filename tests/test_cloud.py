@@ -265,3 +265,18 @@ def test_coordinator_dispatches_completed_shards_when_deadline_expires(monkeypat
         assert key.endswith("/workday-0.json")
     finally:
         release.set()
+
+
+def test_real_presigned_url_passes_download_host_check(monkeypatch):
+    from urllib.parse import urlsplit
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAEXAMPLEEXAMPLE")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "example-secret")
+    monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
+    url = coordinator.shard_s3_client().generate_presigned_url(
+        "get_object", Params={"Bucket": "ih-shards", "Key": "workday/run/workday-3.json"}, ExpiresIn=60
+    )
+    parts = urlsplit(url)
+    assert parts.scheme == "https"
+    assert parts.hostname == "ih-shards.s3.us-east-2.amazonaws.com"
+    assert parts.path == "/workday/run/workday-3.json"

@@ -39,6 +39,19 @@ def invoke_worker(client, worker, bucket, run_id, shard):
     return None
 
 
+SHARD_REGION = "us-east-2"
+
+
+def shard_s3_client():
+    """Sign on the regional virtual-hosted endpoint; the workflow only accepts that host."""
+    return boto3.client(
+        "s3",
+        region_name=SHARD_REGION,
+        endpoint_url=f"https://s3.{SHARD_REGION}.amazonaws.com",
+        config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}),
+    )
+
+
 def workday_urls(context):
     worker = os.environ["WORKER_FUNCTION_NAME"]
     bucket = os.environ["SHARD_BUCKET"]
@@ -60,7 +73,7 @@ def workday_urls(context):
     if not keys:
         return []
 
-    s3 = boto3.client("s3", config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}))
+    s3 = shard_s3_client()
     urls = []
     for key in keys:
         try:
