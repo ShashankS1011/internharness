@@ -352,7 +352,6 @@ def _apply_tags_to_record(rec: dict, text: str, *, sha: str, lhash: str, timesta
     rec["enriched_at"] = timestamp
     rec["enriched_listing_hash"] = lhash
     rec["description_sha256"] = sha
-    rec["detail_checked_at"] = timestamp
 
 
 async def enrich_state(
@@ -365,6 +364,7 @@ async def enrich_state(
     registry_path: str | Path | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     skip_workday: bool = False,
+    workday_boards: set[str] | None = None,
 ) -> tuple[dict, dict[str, dict], dict]:
     """Fetch needed descriptions within host budgets, run rule tags, and check incomplete-board closures."""
     now_ts = observed_at or _now_utc()
@@ -382,8 +382,11 @@ async def enrich_state(
     all_postings = out_state.get("postings", {})
     postings_state = all_postings
     if skip_workday:
+        workday_boards = set()
+    if workday_boards is not None:
         postings_state = {
-            pid: rec for pid, rec in all_postings.items() if rec["posting"]["ats"] != "workday"
+            pid: rec for pid, rec in all_postings.items()
+            if rec["posting"]["ats"] != "workday" or rec["board"] in workday_boards
         }
     closed_stale = close_stale_postings(
         {"boards": boards_state, "postings": postings_state}, observed_at=now_ts
@@ -565,6 +568,7 @@ async def enrich_state(
                     rec = postings_state[pid]
                     lhash = rec.get("listing_hash") or listing_hash(rec["posting"])
                     _apply_tags_to_record(rec, text, sha=sha, lhash=lhash, timestamp=now_ts)
+                    rec["detail_checked_at"] = now_ts
                     stats["fetched"] += 1
                     stats["tagged"] += 1
             else:
@@ -590,6 +594,7 @@ async def enrich_state(
                         out_cache[pid] = {"id": pid, "sha256": sha, "fetched_at": now_ts, "text": text}
                     lhash = rec.get("listing_hash") or listing_hash(rec["posting"])
                     _apply_tags_to_record(rec, text, sha=sha, lhash=lhash, timestamp=now_ts)
+                    rec["detail_checked_at"] = now_ts
                     stats["fetched"] += 1
                     stats["tagged"] += 1
                 else:
@@ -602,6 +607,10 @@ async def enrich_state(
             continue
         rec = postings_state.get(pid)
         if rec is None:
+            if workday_boards is not None and pid.startswith("workday:"):
+                board_key = ":".join(pid.split(":", 2)[:2])
+                if board_key not in workday_boards:
+                    continue
             del out_cache[pid]
         elif rec.get("closed_at") and now_dt - _parse_ts(rec["closed_at"]) > retention_cutoff:
             del out_cache[pid]

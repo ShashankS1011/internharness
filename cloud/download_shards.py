@@ -4,11 +4,15 @@ import json
 import os
 import re
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from internharness.cli import read_shard
+
+MAX_SHARD_BYTES = 20_000_000
+MAX_FUTURE_SKEW = timedelta(minutes=5)
 
 
 def download_shards(workday_urls: str, directory: Path) -> None:
@@ -19,21 +23,31 @@ def download_shards(workday_urls: str, directory: Path) -> None:
         urls = json.loads(workday_urls or "[]")
         if not isinstance(urls, list) or len(urls) > 8:
             raise ValueError("expected at most eight URLs")
-    except (TypeError, ValueError):
+    except (RecursionError, TypeError, ValueError):
         print("::warning::Invalid Workday URL list. Continuing with fast sources.")
         return
+    if not urls:
+        return
+    bucket = os.environ.get("IH_SHARD_BUCKET")
+    if not bucket:
+        print("::warning::IH_SHARD_BUCKET is unset. Continuing with fast sources.")
+        return
+    host = f"{bucket}.s3.us-east-2.amazonaws.com"
 
     seen: set[str] = set()
     with TemporaryDirectory(dir=directory) as staging:
         candidate = Path(staging) / "download.json"
         for position, url in enumerate(urls, start=1):
             try:
-                if not isinstance(url, str):
-                    raise ValueError("expected a URL string")
+                if not isinstance(url, str) or any(char.isspace() or ord(char) < 32 for char in url):
+                    raise ValueError("expected a URL without unescaped whitespace or controls")
                 parsed = urlsplit(url)
                 name = parsed.path.rsplit("/", 1)[-1]
                 if (
-                    parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                    parsed.scheme != "https" or parsed.hostname != host
+                    or parsed.username is not None or parsed.port is not None
+                    or not parsed.path.startswith("/workday/")
+                    or {".", ".."}.intersection(unquote(parsed.path).split("/"))
                     or not re.fullmatch(r"workday-[0-7]\.json", name)
                 ):
                     raise ValueError("invalid Workday shard URL")
@@ -44,18 +58,23 @@ def download_shards(workday_urls: str, directory: Path) -> None:
                     [
                         "curl", "--disable", "--fail", "--silent", "--globoff", "--proto", "=https",
                         "--retry", "2", "--retry-max-time", "15", "--connect-timeout", "5",
-                        "--max-time", "10", "--output", str(candidate), "--", url,
+                        "--max-time", "10", "--max-filesize", str(MAX_SHARD_BYTES),
+                        "--output", str(candidate), "--", url,
                     ],
                     check=True,
                     stderr=subprocess.DEVNULL,
                 )
+                if candidate.stat().st_size > MAX_SHARD_BYTES:
+                    raise ValueError("Workday shard exceeds download limit")
                 candidate_seen = seen.copy()
-                _, results = read_shard(candidate, candidate_seen)
+                observed_at, results = read_shard(candidate, candidate_seen)
+                if datetime.fromisoformat(observed_at) > datetime.now(timezone.utc) + MAX_FUTURE_SKEW:
+                    raise ValueError("Workday observation is in the future")
                 if not results or any(row["ats"] != "workday" for row in results):
                     raise ValueError("expected only Workday boards")
                 candidate.replace(target)
                 seen = candidate_seen
-            except (OSError, OverflowError, ValueError, subprocess.CalledProcessError):
+            except (OSError, OverflowError, RecursionError, ValueError, subprocess.CalledProcessError):
                 print(f"::warning::Skipping unavailable or invalid Workday shard URL {position}.")
 
 

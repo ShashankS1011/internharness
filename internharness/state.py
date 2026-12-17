@@ -72,7 +72,10 @@ def extract_deep_cursors(state: dict) -> dict[str, dict[str, int]]:
     return cursors
 
 
-def apply_poll(state, results, *, observed_at, seed_history: dict[str, dict] | None = None):
+def apply_poll(
+    state, results, *, observed_at, seed_history: dict[str, dict] | None = None,
+    advanced_boards: set[str] | None = None,
+):
     """Apply one poll batch. Only complete successful board observations advance misses."""
     out = deepcopy(state)
     boards, postings = out.setdefault("boards", {}), out.setdefault("postings", {})
@@ -100,6 +103,8 @@ def apply_poll(state, results, *, observed_at, seed_history: dict[str, dict] | N
         rows = result.get("postings", [])
         ids = {row["id"] for row in rows}
         prior.update(ats=ats, last_success_at=observed_at, last_result_ids=sorted(ids), complete=complete)
+        if advanced_boards is not None:
+            advanced_boards.add(board)
         if complete:
             prior.pop("deep_cursors", None)
         elif isinstance(result.get("deep_cursors"), dict):

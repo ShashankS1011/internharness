@@ -55,6 +55,8 @@ jobs:
           name: poll-shard-fast
           path: shards
       - name: Download Workday shards
+        env:
+          IH_SHARD_BUCKET: ${{ vars.IH_SHARD_BUCKET }}
         run: python -m cloud.download_shards
       - name: Check out state branch
         shell: bash
@@ -71,26 +73,11 @@ jobs:
             git -C data switch --orphan data
           fi
       - name: Merge current shards
-        shell: bash
-        run: |
-          shopt -s nullglob
-          shards=(shards/fast.json shards/workday-[0-7].json)
-          test -s shards/fast.json
-          seed_args=()
-          if [ -s data/seed_history.json ]; then
-            seed_args=(--seed-history data/seed_history.json)
-          fi
-          python -m internharness merge "${shards[@]}" --state data/state.json --feed-dir site/feed "${seed_args[@]}"
+        run: bash cloud/merge_shards.sh
       - name: Enrich descriptions and apply rule tags
         shell: bash
         run: |
-          shopt -s nullglob
-          workday_shards=(shards/workday-[0-7].json)
-          enrich_args=()
-          if [ "${#workday_shards[@]}" -eq 0 ]; then
-            enrich_args=(--skip-workday)
-          fi
-          python -m internharness enrich --state data/state.json --cache data/state/descriptions.jsonl.gz --feed-dir site/feed --max-requests 600 "${enrich_args[@]}"
+          python -m internharness enrich --state data/state.json --cache data/state/descriptions.jsonl.gz --feed-dir site/feed --max-requests 600 --workday-boards shards/advanced-workday.json
       - name: Commit data branch with conflict retry
         shell: bash
         run: |
@@ -117,18 +104,8 @@ jobs:
                 git -C data reset --hard refs/remotes/origin/data
                 mkdir -p data/site/feed data/state
                 cp "$retry_cache" data/state/descriptions.jsonl.gz
-                seed_args=()
-                if [ -s data/seed_history.json ]; then
-                  seed_args=(--seed-history data/seed_history.json)
-                fi
-                shopt -s nullglob
-                workday_shards=(shards/workday-[0-7].json)
-                enrich_args=()
-                if [ "${#workday_shards[@]}" -eq 0 ]; then
-                  enrich_args=(--skip-workday)
-                fi
-                python -m internharness merge shards/fast.json "${workday_shards[@]}" --state data/state.json --feed-dir site/feed "${seed_args[@]}"
-                python -m internharness enrich --state data/state.json --cache data/state/descriptions.jsonl.gz --feed-dir site/feed --max-requests 600 "${enrich_args[@]}"
+                bash cloud/merge_shards.sh
+                python -m internharness enrich --state data/state.json --cache data/state/descriptions.jsonl.gz --feed-dir site/feed --max-requests 600 --workday-boards shards/advanced-workday.json
                 cp site/feed/v1.json site/feed/new_today.json data/site/feed/
                 git -C data add -- state.json state/descriptions.jsonl.gz site/feed/v1.json site/feed/new_today.json
                 if git -C data diff --cached --quiet; then

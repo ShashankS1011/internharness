@@ -32,7 +32,7 @@ def now() -> str:
     return utc_string(datetime.now(timezone.utc))
 
 
-def write_json(path: Path, data: dict) -> None:
+def write_json(path: Path, data: dict | list) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
@@ -159,12 +159,19 @@ def run_merge(args) -> None:
         raise ValueError("no boards in the supplied shards")
     state = load_state(args.state)
     seed_history = load_seed_history(getattr(args, "seed_history", None))
+    advanced_boards = set()
     for observed_at, rows in batches:
-        state = apply_poll(state, rows, observed_at=observed_at, seed_history=seed_history)
+        state = apply_poll(
+            state, rows, observed_at=observed_at, seed_history=seed_history,
+            advanced_boards=advanced_boards,
+        )
     results = [row for _, rows in batches for row in rows]
     main_feed, today_feed = build_feeds(state, results, generated_at=now())
     write_json(args.feed_dir / "v1.json", main_feed)
     write_json(args.feed_dir / "new_today.json", today_feed)
+    if args.workday_boards is not None:
+        workday_boards = sorted(board for board in advanced_boards if board.startswith("workday:"))
+        write_json(args.workday_boards, workday_boards)
     write_json(args.state, state)
     for line in summarize(results):
         print(line)
@@ -211,6 +218,14 @@ def run_enrich(args) -> None:
         raise ValueError("--max-requests must be nonnegative")
     state = load_state(args.state)
     cache = load_cache(args.cache)
+    workday_boards = None
+    if args.workday_boards is not None:
+        boards = json.loads(args.workday_boards.read_text(encoding="utf-8"))
+        if not isinstance(boards, list) or not all(
+            isinstance(board, str) and board.startswith("workday:") for board in boards
+        ):
+            raise ValueError("expected a list of Workday board IDs")
+        workday_boards = set(boards)
     ts = now()
     new_state, new_cache, summary = asyncio.run(
         enrich_state(
@@ -221,6 +236,7 @@ def run_enrich(args) -> None:
             max_requests=args.max_requests,
             registry_path=args.registry,
             skip_workday=getattr(args, "skip_workday", False),
+            workday_boards=workday_boards,
         )
     )
     save_cache(args.cache, new_cache)
@@ -279,6 +295,7 @@ def main(argv=None) -> int:
     merge.add_argument("--state", type=Path, required=True)
     merge.add_argument("--feed-dir", type=Path, required=True)
     merge.add_argument("--seed-history", type=Path, help="Optional seed_history.json for first_seen backfill")
+    merge.add_argument("--workday-boards", type=Path, help="Write the Workday boards advanced by this merge")
     merge.set_defaults(run=run_merge)
 
     seed_hist = commands.add_parser("seed-history", help="Map private history CSV URLs into posting IDs and dates")
@@ -295,6 +312,7 @@ def main(argv=None) -> int:
     enrich.add_argument("--budget-per-host", type=int, default=DETAIL_BUDGET_PER_HOST)
     enrich.add_argument("--max-requests", type=int)
     enrich.add_argument("--skip-workday", action="store_true", help="Leave Workday postings untouched")
+    enrich.add_argument("--workday-boards", type=Path, help="Limit Workday enrichment to board IDs from this file")
     enrich.set_defaults(run=run_enrich)
 
     stats = commands.add_parser("stats", help="Show registry and persisted posting counts")

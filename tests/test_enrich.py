@@ -5,7 +5,7 @@ import json
 
 import httpx
 
-from internharness.enrich import DETAIL_BUDGET_PER_HOST, enrich_state, load_cache, save_cache
+from internharness.enrich import DETAIL_BUDGET_PER_HOST, enrich_state, load_cache, save_cache, sha256_text
 from internharness.state import apply_poll, empty_state
 
 
@@ -434,3 +434,35 @@ def test_fast_only_enrichment_leaves_stale_and_pending_workday_postings_untouche
     assert output["postings"][gh["id"]]["closed_at"] == "2026-12-17T07:00:00Z"
     assert summary["closed_stale"] == 1
     assert summary["requests"] == 0
+
+
+def test_scoped_workday_enrichment_prunes_and_retags_only_advanced_boards():
+    advanced = "workday:advanced"
+    untouched = "workday:untouched"
+    fresh = _posting(advanced, "workday", "1", "Data Intern", "https://example.com/wd/1")
+    stale = _posting(advanced, "workday", "2", "Data Intern", "https://example.com/wd/2")
+    skipped = _posting(untouched, "workday", "3", "Data Intern", "https://example.com/wd/3")
+    old = "2026-11-25T00:00:00Z"
+    current = "2026-12-17T07:00:00Z"
+    state = apply_poll(empty_state(), [
+        _poll_result(advanced, "workday", [stale], complete=False),
+        _poll_result(untouched, "workday", [skipped], complete=False),
+    ], observed_at=old)
+    state = apply_poll(
+        state, [_poll_result(advanced, "workday", [fresh], complete=False)], observed_at="2026-12-15T00:00:00Z",
+    )
+    fresh_record = state["postings"][fresh["id"]]
+    fresh_record["enriched_listing_hash"] = fresh_record["listing_hash"]
+    text = "Build data pipelines."
+    orphan_ids = [f"{advanced}:orphan", f"{untouched}:orphan"]
+    cache = {pid: {"text": text, "sha256": sha256_text(text)} for pid in [fresh["id"], *orphan_ids]}
+
+    output, new_cache, summary = asyncio.run(
+        enrich_state(state, cache, observed_at=current, workday_boards={advanced}, max_requests=0)
+    )
+    assert output["postings"][fresh["id"]]["tag_status"] == "rules"
+    assert "detail_checked_at" not in output["postings"][fresh["id"]]
+    assert output["postings"][skipped["id"]] == state["postings"][skipped["id"]]
+    assert output["postings"][stale["id"]]["closed_at"] == current
+    assert set(new_cache) == {fresh["id"], orphan_ids[1]}
+    assert summary["closed_stale"] == summary["tagged_from_cache"] == 1
