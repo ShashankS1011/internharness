@@ -5,7 +5,7 @@ from collections import Counter
 from datetime import timedelta
 from hashlib import sha256
 
-from .demand import safe_url
+from .demand import FAMILIES, safe_url
 from .exercises import exercise
 from .snapshot import utcnow
 from .matching import demonstrated_skills, match
@@ -147,7 +147,7 @@ def make_plan(store, snapshot, gap=None):
         raise ValueError("NO_SNAPSHOT: Run ih sync to download a public snapshot.")
     profile = store.read("profile")
     family = profile.get("target_family")
-    if not family:
+    if not isinstance(family, str) or family not in FAMILIES:
         raise ValueError("INVALID_INPUT: Set a target family with ih intake.")
     existing = store.read("plan")
     document = store.read("stories")
@@ -159,8 +159,13 @@ def make_plan(store, snapshot, gap=None):
     }
     demand = snapshot.index()["families"][family]
     skills = sorted(demand["skills"], key=lambda item: (-item["core"], item["skill"]))
-    if gap is not None and gap not in {item["skill"] for item in skills}:
+    valid_skills = {item["skill"] for item in skills}
+    if gap is not None and gap not in valid_skills:
         raise ValueError("INVALID_INPUT: Choose a canonical skill for the profile's target family.")
+    previous_gap = existing.get("selected_gap")
+    keep_project = gap is None and demand["limited"] and isinstance(previous_gap, str) and previous_gap in valid_skills
+    if keep_project:
+        gap = previous_gap
     if gap is None and not demand["limited"]:
         gap = next((item["skill"] for item in skills if item["core"] and item["skill"] not in demonstrated), None)
     evidence_map = [{
@@ -170,7 +175,9 @@ def make_plan(store, snapshot, gap=None):
         ),
     } for item in skills]
     project = {}
-    if gap:
+    if keep_project:
+        project = existing.get("project", {})
+    elif gap:
         hours = profile.get("weekly_hours")
         minutes = 120 if hours and hours >= 4 else 60 if hours and hours >= 2 else 30
         examples = next(item["examples"] for item in skills if item["skill"] == gap)

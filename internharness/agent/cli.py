@@ -6,14 +6,17 @@ import json
 import os
 import shutil
 import sys
-import zlib
 from pathlib import Path
 from uuid import uuid4
 
-import httpx
-
 from ..tags import DEGREE_ORDER
 from .demand import FAMILIES
+from .errors import error_message
+
+
+class ArgumentParser(argparse.ArgumentParser):
+    def error(self, _message):
+        super().error("INVALID_INPUT: Check the command and arguments. See --help.")
 
 
 def local_root(explicit: Path | None) -> Path:
@@ -34,11 +37,11 @@ def _executable() -> Path:
         return command.absolute()
     if installed := shutil.which("ih"):
         return Path(installed).absolute()
-    raise ValueError("Install InternHarness and run setup through the ih executable.")
+    raise ValueError("INVALID_INPUT: Install InternHarness and run setup through the ih executable.")
 
 
 def _parser():
-    parser = argparse.ArgumentParser(prog="ih", description="InternHarness local agent tools.")
+    parser = ArgumentParser(prog="ih", description="InternHarness local agent tools.")
     parser.add_argument(
         "--root", type=Path,
         help="Student folder (IH_HOME, initialized workspace, or ~/.internharness by default).",
@@ -110,7 +113,10 @@ def _intake(store, args):
             if value == "unknown":
                 value = None
             elif key == "class_year":
-                value = int(value)
+                try:
+                    value = int(value)
+                except ValueError:
+                    raise ValueError("INVALID_INPUT: Enter a four-digit graduation year.") from None
                 if not 1900 <= value <= 2200:
                     raise ValueError("INVALID_INPUT: Enter a four-digit graduation year.")
             elif key == "needs_sponsorship":
@@ -121,6 +127,8 @@ def _intake(store, args):
     if any(not claim.strip() for claim in args.claim):
         raise ValueError("INVALID_INPUT: Each claim must contain text.")
     family = args.family or profile.get("target_family")
+    if family is not None and (not isinstance(family, str) or family not in FAMILIES):
+        raise ValueError("INVALID_INPUT: Choose a target family with ih intake --family.")
     skills = VOCABULARIES[family] if family else set().union(*VOCABULARIES.values())
     if not set(args.skill).issubset(skills):
         raise ValueError("INVALID_INPUT: Choose canonical skill IDs for your target family.")
@@ -181,8 +189,8 @@ def _private_command(root, args):
 
 def main(argv=None):
     args = _parser().parse_args(argv)
-    root = local_root(args.root)
     try:
+        root = local_root(args.root)
         if args.command == "setup":
             from .setup import setup
 
@@ -193,7 +201,7 @@ def main(argv=None):
             except ModuleNotFoundError as exc:
                 if exc.name not in {"mcp", "jsonschema"}:
                     raise
-                raise ValueError('Install the agent extra with pip install "internharness[agent]".') from exc
+                raise ValueError('INVALID_INPUT: Install the agent extra with pip install "internharness[agent]".') from exc
             asyncio.run(serve(root))
         elif args.command in {"sync", "demand"}:
             from .snapshot import active_snapshot, sync
@@ -224,8 +232,8 @@ def main(argv=None):
         else:
             result = _private_command(root, args)
             print(json.dumps(result, ensure_ascii=False, indent=2))
-    except (ValueError, TypeError, KeyError, OSError, EOFError, zlib.error, httpx.HTTPError) as exc:
-        print(f"ih: {exc}", file=sys.stderr)
+    except Exception as exc:
+        print(f"ih: {error_message(exc)}", file=sys.stderr)
         return 1
     return 0
 

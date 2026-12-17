@@ -1,5 +1,8 @@
 import json
 
+import pytest
+
+from internharness.agent import store as store_module
 from internharness.agent.cli import main
 from internharness.agent.snapshot import sync
 from internharness.agent.store import Store
@@ -63,3 +66,63 @@ def test_literal_claim_cannot_become_active_markdown():
     assert _literal(malicious) == (
         "`` ` ``<br><br>` ![stealth](https://example.com/a) `<br>` <script>bad()</script> `"
     )
+
+
+@pytest.mark.parametrize(("command", "extra"), [
+    ("plan", ["--gap", "testing"]), ("review", ["--practice", "Retry missed problems."]),
+])
+def test_cli_updates_a_migratable_plan(tmp_path, monkeypatch, capsys, command, extra):
+    sync(tmp_path, transport=PublicFixture().transport)
+    private = Store(tmp_path)
+    private.update("profile", {"target_family": "swe"})
+    private.update("plan", {})
+    previous = b'{"schema_version":0,"weekly_targets":{"build":"Finish a milestone."}}'
+    (tmp_path / "plan.json").write_bytes(previous)
+    monkeypatch.setitem(store_module.MIGRATIONS, ("plan.json", 0),
+                        lambda document: {**document, "schema_version": 1})
+    assert main(["--root", str(tmp_path), command, *extra]) == 0
+    assert capsys.readouterr().err == ""
+    plan = private.read("plan")
+    assert plan["schema_version"] == 1
+    assert plan["weekly_targets"]["build"] == "Finish a milestone."
+    assert (tmp_path / "plan.json.v0.backup").read_bytes() == previous
+
+
+def test_cli_plan_refresh_preserves_manual_project_with_limited_coverage(tmp_path, capsys):
+    sync(tmp_path, transport=PublicFixture().transport)
+    private = Store(tmp_path)
+    private.update("profile", {"target_family": "swe"})
+    args = ["--root", str(tmp_path), "plan"]
+    assert main([*args, "--gap", "testing"]) == 0
+    assert json.loads(capsys.readouterr().out)["demand"]["limited"]
+    project = private.read("plan")["project"]
+    project["milestones"][0]["completed"] = True
+    private.update("plan", {"project": project})
+    assert main(args) == 0
+    refreshed = json.loads(capsys.readouterr().out)
+    assert refreshed["plan"]["selected_gap"] == "testing"
+    assert refreshed["plan"]["project"] == project
+
+
+def test_cli_errors_do_not_echo_inputs_or_paths(tmp_path, capsys):
+    sync(tmp_path, transport=PublicFixture().transport)
+    private = Store(tmp_path)
+    private.update("profile", {})
+    path = tmp_path / "profile.json"
+    canary = "PRIVATE_CLI_CANARY"
+    path.write_text(json.dumps({"schema_version": 1, "target_family": canary}))
+    root = ["--root", str(tmp_path)]
+    for arguments in (["intake", "--class-year", canary], ["intake"], ["plan"]):
+        assert main([*root, *arguments]) == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "INVALID_INPUT:" in captured.err
+        assert canary not in captured.err and str(tmp_path) not in captured.err
+    with pytest.raises(SystemExit, match="2"):
+        main([*root, "intake", "--weekly-hours", canary])
+    assert canary not in capsys.readouterr().err
+
+    alias = tmp_path / canary
+    alias.symlink_to(tmp_path, target_is_directory=True)
+    assert main(["--root", str(alias), "intake"]) == 1
+    assert capsys.readouterr().err == "ih: LOCAL_IO_ERROR: Could not access local files.\n"

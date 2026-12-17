@@ -10,6 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
+from .eligibility import validate_eligibility
 from .local import json_bytes, open_absolute_directory, open_directory, read_regular, replace_regular, writer_lock
 
 SCHEMA_VERSION = 1
@@ -130,7 +131,24 @@ def _canonical_root(root):
 def _committed_events(raw):
     end = raw.rfind(b"\n") + 1
     events = [_decode(line, TRACKER_FILE) for line in raw[:end].splitlines()]
+    for event in events:
+        if event["schema_version"] == SCHEMA_VERSION:
+            _validate_event(event)
     return events, end
+
+
+def _validate_event(event):
+    if (
+        any(not isinstance(event.get(key), str) or not event[key].strip() for key in ("event_id", "posting_id"))
+        or event.get("status") not in TRACKER_STATUSES
+    ):
+        raise ValueError("INVALID_INPUT: Supply an event ID, posting ID, and valid tracking status.")
+    try:
+        timestamp = datetime.fromisoformat(event.get("ts"))
+    except (TypeError, ValueError):
+        raise ValueError("INVALID_INPUT: Tracker event needs a timezone-aware timestamp.") from None
+    if timestamp.tzinfo is None:
+        raise ValueError("INVALID_INPUT: Tracker event needs a timezone-aware timestamp.")
 
 
 def _event_result(event, *, deduplicated):
@@ -201,13 +219,16 @@ class Store:
             with writer_lock(directory, LOCK):
                 yield directory
 
-    def _read_document(self, directory, section, *, writable=False):
+    def _read_document(self, directory, section, *, writable=False, expected=UNSPECIFIED):
         name = DOCUMENTS[section]
         try:
             raw = _read_file(directory, name)
         except FileNotFoundError:
-            return _default(section)
-        document = _decode(raw, name)
+            document = _default(section)
+        else:
+            document = _decode(raw, name)
+        if expected is not UNSPECIFIED and document != expected:
+            raise ValueError("LOCK_TIMEOUT: The private file changed. Retry with current state.")
         version = document["schema_version"]
         if not writable or version == SCHEMA_VERSION:
             return document
@@ -239,14 +260,13 @@ class Store:
         if not allowed or fields.keys() - allowed:
             raise ValueError("INVALID_INPUT: Unsupported fields for this state section.")
         with self._write() as directory:
-            document = self._read_document(directory, section, writable=True)
-            if expected is not UNSPECIFIED and document != expected:
-                raise ValueError("LOCK_TIMEOUT: The private file changed. Retry with current state.")
+            document = self._read_document(directory, section, writable=True, expected=expected)
             if "eligibility" in fields:
-                current = document.get("eligibility", {})
-                if not isinstance(current, dict) or not isinstance(fields["eligibility"], dict):
-                    raise ValueError("INVALID_INPUT: Profile eligibility must be an object.")
-                fields = {**fields, "eligibility": {**current, **fields["eligibility"]}}
+                current = validate_eligibility(document.get("eligibility", {}))
+                updates = validate_eligibility(fields["eligibility"])
+                fields = {**fields, "eligibility": {**current, **updates}}
+            elif section == "profile" and "eligibility" in document:
+                validate_eligibility(document["eligibility"])
             if "source_locators" in fields:
                 previous = document.get("source_locators", [])
                 fields = {**fields, "source_locators": list(dict.fromkeys(previous + fields["source_locators"]))}
@@ -293,12 +313,11 @@ class Store:
             return story
 
     def append_event(self, event_id, posting_id, status, note=None, posting=None):
-        if not event_id.strip() or not posting_id.strip() or status not in TRACKER_STATUSES:
-            raise ValueError("INVALID_INPUT: Supply an event ID, posting ID, and valid tracking status.")
         event = {
             "schema_version": SCHEMA_VERSION, "event_id": event_id, "posting_id": posting_id,
             "ts": _now(), "status": status,
         }
+        _validate_event(event)
         if note is not None:
             event["note"] = note
         if posting is not None:

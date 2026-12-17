@@ -2,6 +2,7 @@ import json
 import os
 import stat
 from pathlib import Path
+from time import monotonic
 
 import pytest
 
@@ -32,10 +33,14 @@ def test_atomic_private_writes_preserve_previous_document_and_enforce_lock(tmp_p
     assert private.read("profile") == initial
     assert set(path.name for path in root.iterdir()) == {"profile.json", store.LOCK}
 
-    with local.open_absolute_directory(root.resolve()) as directory, local.writer_lock(directory, store.LOCK):
-        assert private.read("profile") == initial
-        with pytest.raises(ValueError, match="LOCK_TIMEOUT"):
-            private.update("plan", {"selected_gap": "sql"})
+    with monkeypatch.context() as patch:
+        patch.setattr(local, "WRITER_LOCK_TIMEOUT", 0.05)
+        with local.open_absolute_directory(root.resolve()) as directory, local.writer_lock(directory, store.LOCK):
+            assert private.read("profile") == initial
+            started = monotonic()
+            with pytest.raises(ValueError, match="LOCK_TIMEOUT"):
+                private.update("plan", {"selected_gap": "sql"})
+            assert 0.05 <= monotonic() - started < 2
     assert private.update("plan", {"selected_gap": "sql"})["schema_version"] == 1
 
 
@@ -65,9 +70,18 @@ def test_private_store_does_not_follow_links(tmp_path):
 
 def test_profile_updates_keep_existing_eligibility_gates(tmp_path):
     private = Store(tmp_path / "student")
-    private.update("profile", {"eligibility": {"citizenship": True}})
-    private.update("profile", {"eligibility": {"sponsorship": False}, "weekly_hours": 4})
-    assert private.read("profile")["eligibility"] == {"citizenship": True, "sponsorship": False}
+    private.update("profile", {"eligibility": {"citizenship": "us_citizen"}})
+    initial = private.update("profile", {"eligibility": {"needs_sponsorship": False}, "weekly_hours": 4})
+    assert initial["eligibility"] == {"citizenship": "us_citizen", "needs_sponsorship": False}
+    for invalid in ({"sponsorship": False}, [], None):
+        with pytest.raises(ValueError, match="INVALID_INPUT"):
+            private.update("profile", {"eligibility": invalid})
+    assert private.read("profile") == initial
+
+    path = private.root / "profile.json"
+    path.write_text(json.dumps({**initial, "eligibility": {"class_years": 2027}}))
+    with pytest.raises(ValueError, match="INVALID_INPUT"):
+        private.update("profile", {"weekly_hours": 5})
 
 
 def test_tracker_deduplicates_and_recovers_an_incomplete_append(tmp_path):
@@ -104,6 +118,22 @@ def test_tracker_dedup_cannot_write_to_future_history(tmp_path):
     assert ledger.read_bytes() == before
 
 
+@pytest.mark.parametrize(("field", "invalid"), [
+    ("event_id", ""), ("posting_id", []), ("ts", "2026-12-17"), ("status", "private value"),
+])
+def test_tracker_rejects_malformed_committed_records(tmp_path, field, invalid):
+    private = Store(tmp_path / "student")
+    private.append_event("track-1", "posting-1", "saved")
+    ledger = private.root / store.TRACKER_FILE
+    event = json.loads(ledger.read_bytes())
+    event[field] = invalid
+    ledger.write_text(json.dumps(event) + "\n")
+    with pytest.raises(ValueError, match="^INVALID_INPUT:"):
+        private.read("tracker")
+    with pytest.raises(ValueError, match="^INVALID_INPUT:"):
+        private.append_event("track-2", "posting-1", "prepared")
+
+
 def test_schema_migration_keeps_original_and_future_version_is_read_only(tmp_path, monkeypatch):
     private = Store(tmp_path / "student")
     private.update("profile", {})
@@ -113,8 +143,11 @@ def test_schema_migration_keeps_original_and_future_version_is_read_only(tmp_pat
     with pytest.raises(ValueError, match="UNSUPPORTED_SCHEMA"):
         private.update("profile", {"target_family": "data"})
     monkeypatch.setitem(store.MIGRATIONS, ("profile.json", 0), lambda document: {**document, "schema_version": 1})
-    assert private.update("profile", {"target_family": "data"})["weekly_hours"] == 3
     backup = private.root / "profile.json.v0.backup"
+    with pytest.raises(ValueError, match="LOCK_TIMEOUT"):
+        private.update("profile", {}, expected={"schema_version": 0, "weekly_hours": 2})
+    assert not backup.exists()
+    assert private.update("profile", {"target_family": "data"})["weekly_hours"] == 3
     assert backup.read_bytes() == old and mode(backup) == 0o600
 
     path.write_text('{"schema_version":5,"future":"value"}')
