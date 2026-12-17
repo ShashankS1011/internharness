@@ -19,7 +19,7 @@ class ArgumentParser(argparse.ArgumentParser):
         super().error("INVALID_INPUT: Check the command and arguments. See --help.")
 
 
-def local_root(explicit: Path | None) -> Path:
+def _configured_root(explicit: Path | None) -> Path | None:
     if explicit is not None:
         return explicit.expanduser().absolute()
     if value := os.environ.get("IH_HOME"):
@@ -28,7 +28,7 @@ def local_root(explicit: Path | None) -> Path:
     for candidate in (cwd, *cwd.parents):
         if (candidate / ".ih-setup.json").is_file():
             return candidate
-    return Path.home() / ".internharness"
+    return None
 
 
 def _executable() -> Path:
@@ -44,7 +44,8 @@ def _parser():
     parser = ArgumentParser(prog="ih", description="InternHarness local agent tools.")
     parser.add_argument(
         "--root", type=Path,
-        help="Student folder (IH_HOME, initialized workspace, or ~/.internharness by default).",
+        help="Student folder (IH_HOME, initialized workspace, current directory for setup, "
+        "or ~/.internharness for other commands).",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     sync = commands.add_parser("sync", help="Refresh the local public snapshot.")
@@ -190,12 +191,14 @@ def _private_command(root, args):
 def main(argv=None):
     args = _parser().parse_args(argv)
     try:
-        root = local_root(args.root)
+        root = _configured_root(args.root)
         if args.command == "setup":
             from .setup import setup
 
-            print(setup(root, args.client, _executable()))
-        elif args.command == "mcp":
+            print(setup(root or Path.cwd(), args.client, _executable(), require_clean=root is None))
+            return 0
+        root = root or Path.home() / ".internharness"
+        if args.command == "mcp":
             try:
                 from .server import serve
             except ModuleNotFoundError as exc:

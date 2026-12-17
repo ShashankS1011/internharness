@@ -347,3 +347,41 @@ def test_generated_adapter_and_first_sync_select_explicit_root(tmp_path, monkeyp
     assert shlex.split(sync) == ["ih", "--root", str(workspace), "sync"]
     assert message.index(sync) < message.index("run /ih-intake")
     assert not inherited.exists()
+
+
+@pytest.mark.parametrize("existing", ("empty", "profile"))
+def test_cli_setup_defaults_to_current_workspace(tmp_path, monkeypatch, capsys, existing):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("IH_HOME", raising=False)
+    monkeypatch.chdir(workspace)
+    monkeypatch.setattr("internharness.agent.cli._executable", lambda: tmp_path / "ih")
+    if existing == "profile":
+        (workspace / "profile.json").write_text("{}")
+
+    assert main(["setup", "--client", "claude"]) == 0
+    assert f"Workspace at {workspace}" in capsys.readouterr().out.splitlines()
+    assert (workspace / MANIFEST).is_file()
+    if existing == "profile":
+        assert (workspace / "profile.json").read_text() == "{}"
+    assert not (tmp_path / ".internharness").exists()
+
+
+@pytest.mark.parametrize("existing", ("unrelated.txt", ".codex/unrelated.txt", None))
+def test_cli_setup_requires_root_for_unrelated_files_or_home(tmp_path, monkeypatch, capsys, existing):
+    workspace = tmp_path / "workspace" if existing else tmp_path
+    workspace.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("IH_HOME", raising=False)
+    monkeypatch.chdir(workspace)
+    monkeypatch.setattr("internharness.agent.cli._executable", lambda: tmp_path / "ih")
+    if existing:
+        path = workspace / existing
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("keep")
+
+    assert main(["setup", "--client", "claude"]) == 1
+    assert "--root" in capsys.readouterr().err
+    assert not (workspace / MANIFEST).exists()
+    assert not (tmp_path / ".internharness").exists()

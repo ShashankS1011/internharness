@@ -12,8 +12,10 @@ from importlib.resources import files
 from pathlib import Path
 
 from .local import open_absolute_directory, open_directory, read_regular, replace_regular, writer_lock
+from .store import DOCUMENTS, LOCK, TRACKER_FILE
 
 MANIFEST = ".ih-setup.json"
+SETUP_LOCK = ".ih-setup.lock"
 SERVER = "internharness"
 
 
@@ -310,7 +312,30 @@ def _configure(root: Path, workspace: int, client: Client, desired: dict,
     return len(changes)
 
 
-def setup(root: Path, client: str, executable: Path) -> str:
+def _check_clean_workspace(root: Path) -> None:
+    owned_files = {Path(name) for name in (*DOCUMENTS.values(), TRACKER_FILE, LOCK, MANIFEST, SETUP_LOCK)}
+    owned_directories = {Path(name) for name in ("sources", "packets", "public-cache")}
+    for adapter in CLIENTS.values():
+        owned_files.update(Path(name) for name in (*_generated_files(adapter), adapter.config))
+    adapter_dirs = {parent for path in owned_files for parent in path.parents}
+    pending = list(root.iterdir())
+    while pending:
+        path = pending.pop()
+        relative = path.relative_to(root)
+        if not path.is_symlink():
+            if relative in owned_files and path.is_file():
+                continue
+            if path.is_dir():
+                if relative in owned_directories:
+                    continue
+                if relative in adapter_dirs:
+                    pending.extend(path.iterdir())
+                    continue
+        raise ValueError("INVALID_INPUT: The current directory contains unrelated files. "
+                         "Use --root to choose a workspace explicitly.")
+
+
+def setup(root: Path, client: str, executable: Path, *, require_clean: bool = False) -> str:
     """Install or refresh a workspace adapter and report its verification status."""
     adapter = CLIENTS.get(client)
     if adapter is None:
@@ -320,11 +345,13 @@ def setup(root: Path, client: str, executable: Path) -> str:
     root = root.absolute()
     home = Path.home().resolve()
     if _same_entry(root.resolve(), home):
-        raise ValueError("Choose a dedicated workspace directory for InternHarness setup.")
+        raise ValueError("INVALID_INPUT: Choose a dedicated workspace directory for InternHarness setup with --root.")
     protected = tuple(location.resolve() for location in _user_locations(home))
     root = _check_target(root, protected)
+    if require_clean:
+        _check_clean_workspace(root)
     generated = _generated_files(adapter)
-    lock = ".ih-setup.lock"
+    lock = SETUP_LOCK
     for target in (*generated, adapter.config, MANIFEST, lock):
         _check_target(root / target, protected)
 
