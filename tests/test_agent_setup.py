@@ -1,11 +1,15 @@
 import hashlib
 import json
+import shlex
 import stat
 import tomllib
 from pathlib import Path
 
 import pytest
+import tomlkit
 
+from internharness.agent.cli import main
+from internharness.agent import setup as adapter_setup
 from internharness.agent.setup import MANIFEST, setup
 
 
@@ -23,7 +27,6 @@ def _config(path: Path, *, collision=False):
     other = {"command": "/another/mcp", "env": {"TEST_TOKEN": "unrelated-canary"}}
     conflicting = {"command": "/other/ih", "args": ["credential-canary", "mcp"]}
     if path.suffix == ".toml":
-        pytest.importorskip("tomlkit")
         contents = (
             '# keep the comment\napproval_policy = "on-request"\n'
             '[mcp_servers.other]\ncommand = "/another/mcp"\n'
@@ -72,7 +75,7 @@ def test_workspace_setup_is_idempotent_and_preserves_local_data(
 
     message = setup(workspace, client, executable)
     settings, _ = _load(config_path)
-    desired = {"command": str(executable), "args": ["mcp"]}
+    desired = {"command": str(executable), "args": ["--root", str(workspace), "mcp"]}
     if client == "claude":
         desired["type"] = "stdio"
     assert settings[server_key].pop("internharness") == desired
@@ -136,24 +139,27 @@ def test_upgrade_tracks_generated_entry_and_preserves_later_config_edits(
     tmp_path, client, config, skills, wrapper, wrapper_text,
 ):
     path = tmp_path / config
-    if client == "codex":
-        pytest.importorskip("tomlkit")
+    old = {"command": str(tmp_path / "old/ih"), "args": ["mcp"]}
+    if client == "claude":
+        old["type"] = "stdio"
     setup(tmp_path, client, tmp_path / "old/ih")
     data, server_key = _load(path)
     data[server_key]["other"] = {"command": "other"}
-    data[server_key]["internharness"]["env"] = {"USER_OPTION": "keep"}
+    data[server_key]["internharness"] = {**old, "env": {"USER_OPTION": "keep"}}
+    manifest = json.loads((tmp_path / MANIFEST).read_text())
+    manifest["files"][config]["server_sha256"] = hashlib.sha256(
+        json.dumps(old, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    (tmp_path / MANIFEST).write_text(json.dumps(manifest))
     if client == "codex":
-        path.write_text(
-            path.read_text()
-            + '\n[mcp_servers.internharness.env]\nUSER_OPTION = "keep"\n'
-            + '\n[mcp_servers.other]\ncommand = "other"\n'
-        )
+        path.write_text(tomlkit.dumps(data))
     else:
         path.write_text(json.dumps(data))
     setup(tmp_path, client, tmp_path / "new/ih")
     current, _ = _load(path)
     assert current[server_key]["other"] == {"command": "other"}
     assert current[server_key]["internharness"]["command"] == str(tmp_path / "new/ih")
+    assert current[server_key]["internharness"]["args"] == ["--root", str(tmp_path), "mcp"]
     assert current[server_key]["internharness"]["env"] == {"USER_OPTION": "keep"}
 
 
@@ -163,7 +169,6 @@ def test_upgrade_tracks_generated_entry_and_preserves_later_config_edits(
     '[mcp_servers]\nother = {command = "other"}\n',
 ])
 def test_codex_retains_existing_toml_shapes(tmp_path, text):
-    pytest.importorskip("tomlkit")
     path = tmp_path / ".codex/config.toml"
     path.parent.mkdir()
     path.write_text(text)
@@ -171,7 +176,7 @@ def test_codex_retains_existing_toml_shapes(tmp_path, text):
     data = tomllib.loads(path.read_text())
     assert data == {"mcp_servers": {
         "other": {"command": "other"},
-        "internharness": {"command": str(tmp_path / "ih"), "args": ["mcp"]},
+        "internharness": {"command": str(tmp_path / "ih"), "args": ["--root", str(tmp_path), "mcp"]},
     }}
 
 
@@ -203,3 +208,113 @@ def test_setup_shared_instruction_collision_preserves_user_text(tmp_path):
     assert path.read_text() == "My own workspace instructions.\n"
     assert not (workspace / ".gemini").exists()
     assert stat.S_IMODE(workspace.stat().st_mode) == 0o700
+
+
+def test_setup_refuses_case_alias_of_home(tmp_path, monkeypatch):
+    home = tmp_path / "SyntheticHome"
+    home.mkdir()
+    alias = tmp_path / "synthetichome"
+    monkeypatch.setenv("HOME", str(home))
+    if not alias.exists():
+        # Model case-insensitive filesystem identity when running on a case-sensitive volume.
+        samefile = Path.samefile
+
+        def samefile_with_alias(path, other):
+            return samefile(home if path == alias else path, other)
+
+        monkeypatch.setattr(Path, "samefile", samefile_with_alias)
+    with pytest.raises(ValueError, match="dedicated workspace"):
+        setup(alias, "codex", tmp_path / "ih")
+    assert list(home.iterdir()) == []
+
+
+@pytest.mark.parametrize(("client", "variable", "relative"), [
+    ("codex", "CODEX_HOME", ".codex"),
+    ("gemini", "GEMINI_CLI_HOME", "."),
+    ("claude", "CLAUDE_CONFIG_DIR", ".claude"),
+])
+def test_setup_refuses_active_user_locations_before_writes(tmp_path, monkeypatch, client, variable, relative):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    workspace = tmp_path / "workspace"
+    monkeypatch.setenv(variable, str(workspace / relative))
+    with pytest.raises(ValueError, match="user-wide"):
+        setup(workspace, client, tmp_path / "ih")
+    assert not workspace.exists()
+    assert list(home.iterdir()) == []
+
+
+def test_setup_refuses_linked_workspace_ancestor(tmp_path):
+    actual = tmp_path / "actual"
+    actual.mkdir()
+    link = tmp_path / "alias"
+    link.symlink_to(actual, target_is_directory=True)
+    with pytest.raises(ValueError, match="symbolic link"):
+        setup(link / "workspace", "codex", tmp_path / "ih")
+    assert list(actual.iterdir()) == []
+
+
+def test_setup_refuses_linked_config_directory(tmp_path):
+    actual = tmp_path / "actual"
+    actual.mkdir()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / ".codex").symlink_to(actual, target_is_directory=True)
+    with pytest.raises(ValueError, match="symbolic link"):
+        setup(workspace, "codex", tmp_path / "ih")
+    assert list(actual.iterdir()) == []
+    assert list(workspace.iterdir()) == [workspace / ".codex"]
+
+
+def test_setup_rejects_config_parent_swapped_after_open(tmp_path, monkeypatch):
+    actual = tmp_path / "actual"
+    actual.mkdir()
+    workspace = tmp_path / "workspace"
+    config_dir = workspace / ".codex"
+    config_dir.mkdir(parents=True)
+    moved = workspace / "moved"
+    read_regular = adapter_setup.read_regular
+    preflight = False
+
+    def swap_before_read(parent, name):
+        nonlocal preflight
+        if name == "config.toml" and config_dir.is_dir() and not moved.exists():
+            # Let preflight read the destination before swapping during the write.
+            if preflight:
+                config_dir.rename(moved)
+                config_dir.symlink_to(actual, target_is_directory=True)
+            preflight = True
+        return read_regular(parent, name)
+
+    monkeypatch.setattr(adapter_setup, "read_regular", swap_before_read)
+    with pytest.raises(ValueError, match="symbolic link"):
+        setup(workspace, "codex", tmp_path / "ih")
+    assert list(actual.iterdir()) == []
+    assert list(moved.iterdir()) == []
+    assert not (workspace / MANIFEST).exists()
+
+
+def test_generated_adapter_and_first_sync_select_explicit_root(tmp_path, monkeypatch):
+    inherited = tmp_path / "inherited"
+    workspace = tmp_path / "workspace with spaces"
+    monkeypatch.setenv("IH_HOME", str(inherited))
+    sibling = tmp_path / "sibling"
+    sibling.mkdir()
+    monkeypatch.chdir(sibling)
+    from internharness.agent import server
+
+    served = []
+
+    async def record_root(root):
+        served.append(root)
+
+    monkeypatch.setattr(server, "serve", record_root)
+    message = setup(Path("..") / workspace.name, "claude", tmp_path / "ih")
+    entry = json.loads((workspace / ".mcp.json").read_text())["mcpServers"]["internharness"]
+    assert main(entry["args"]) == 0
+    assert served == [workspace]
+    sync = next(line.split(" first with ", 1)[1] for line in message.splitlines() if " first with " in line)
+    assert shlex.split(sync) == ["ih", "--root", str(workspace), "sync"]
+    assert message.index(sync) < message.index("Use ih_demand")
+    assert not inherited.exists()
