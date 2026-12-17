@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 
-from .local import open_absolute_directory, open_directory, read_regular, replace_regular, writer_lock
+from .local import canonical_root, open_absolute_directory, open_directory, read_regular, replace_regular, writer_lock
 from .store import DOCUMENTS, LOCK, TRACKER_FILE
 
 MANIFEST = ".ih-setup.json"
@@ -342,7 +342,7 @@ def setup(root: Path, client: str, executable: Path, *, require_clean: bool = Fa
         raise ValueError(f"Unknown setup client {client}.")
     if not executable.is_absolute():
         raise ValueError("Setup requires an absolute ih executable path.")
-    root = root.absolute()
+    root = canonical_root(root)
     home = Path.home().resolve()
     if _same_entry(root.resolve(), home):
         raise ValueError("INVALID_INPUT: Choose a dedicated workspace directory for InternHarness setup with --root.")

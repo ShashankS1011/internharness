@@ -12,7 +12,9 @@ from pathlib import Path
 from uuid import uuid4
 
 from .eligibility import validate_eligibility
-from .local import json_bytes, open_absolute_directory, open_directory, read_regular, replace_regular, writer_lock
+from .local import (
+    canonical_root, json_bytes, open_absolute_directory, open_directory, read_regular, replace_regular, writer_lock,
+)
 
 SCHEMA_VERSION = 1
 TRACKER_STATUSES = ("saved", "prepared", "applied", "interview", "closed")
@@ -118,17 +120,6 @@ def _private_directory(parent, name, *, create=False):
         yield directory
 
 
-def _canonical_root(root):
-    # On macOS /tmp and /var are system aliases. Leave all user-controlled
-    # components unresolved so the descriptor walk can reject symbolic links.
-    path = Path(root).expanduser().absolute()
-    for alias in (Path("/tmp"), Path("/var")):
-        target = Path("/private") / alias.name
-        if alias.is_symlink() and alias.resolve() == target and path.is_relative_to(alias):
-            return target / path.relative_to(alias)
-    return path
-
-
 def _committed_events(raw):
     end = raw.rfind(b"\n") + 1
     events = [_decode(line, TRACKER_FILE) for line in raw[:end].splitlines()]
@@ -203,7 +194,7 @@ def stories_digest(document):
 
 class Store:
     def __init__(self, root: Path):
-        self.root = _canonical_root(root)
+        self.root = canonical_root(root)
 
     @contextmanager
     def _directory(self, *, create=False):

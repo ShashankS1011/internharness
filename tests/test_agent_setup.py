@@ -4,6 +4,7 @@ import shlex
 import stat
 import tomllib
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 import tomlkit
@@ -421,3 +422,21 @@ def test_codex_setup_and_quickstart_explain_trust_and_save_approvals(tmp_path):
     assert reminder in setup(tmp_path, "codex", tmp_path / "ih").splitlines()
     quickstart = CANONICAL.parents[2] / "docs/agent-quickstart.md"
     assert reminder in quickstart.read_text().replace("`", "").splitlines()
+
+
+@pytest.mark.parametrize("alias", (Path("/tmp"), Path("/var")))
+def test_setup_canonicalizes_system_alias(tmp_path, alias):
+    canonical = Path("/private") / alias.name
+    if not alias.is_symlink() or alias.resolve() != canonical:
+        pytest.skip("requires a macOS system alias")
+    parent = canonical if alias == Path("/tmp") else tmp_path
+    if not parent.is_relative_to(canonical):
+        pytest.skip("requires a temporary directory under /private/var")
+
+    with TemporaryDirectory(dir=parent) as directory:
+        workspace = Path(directory)
+        alias_workspace = alias / workspace.relative_to(canonical)
+        message = setup(alias_workspace, "claude", tmp_path / "ih")
+        assert f"Workspace at {workspace}" in message.splitlines()
+        config = json.loads((workspace / ".mcp.json").read_text())
+        assert config["mcpServers"]["internharness"]["args"] == ["--root", str(workspace), "mcp"]

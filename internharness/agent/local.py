@@ -15,6 +15,17 @@ WRITER_LOCK_TIMEOUT = 2.0
 WRITER_LOCK_POLL = 0.025
 
 
+def canonical_root(root: Path) -> Path:
+    # On macOS /tmp and /var are system aliases. Leave all user-controlled
+    # components unresolved so the descriptor walk can reject symbolic links.
+    path = Path(root).expanduser().absolute()
+    for alias in (Path("/tmp"), Path("/var")):
+        target = Path("/private") / alias.name
+        if alias.is_symlink() and alias.resolve() == target and path.is_relative_to(alias):
+            return target / path.relative_to(alias)
+    return path
+
+
 @contextmanager
 def open_directory(parent, parts, *, create=False):
     """Open each directory relative to its pinned parent, without following links."""
