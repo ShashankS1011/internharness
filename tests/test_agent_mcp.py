@@ -502,3 +502,30 @@ def test_story_propose_and_profile_write_reject_unsupported_skill_ids(tmp_path):
     good_story = {**bad_story, "skill_ids": ["pandas", "tableau"]}
     saved, _ = profile_result(context, target_family="data", weekly_hours=4, story=good_story)
     assert saved["proposal"]["status"] == "pending"
+
+
+def test_empty_skill_ids_are_tagged_from_claim_text(tmp_path):
+    context = ToolContext(tmp_path, None)
+    story = {
+        "source_locator": "student intake excerpt",
+        "title": "City bike dashboard",
+        "context": "Spring 2026 stats class",
+        "action": "Cleaned dataset in pandas and built Tableau dashboard",
+        "result": None,
+        "proposed_claims": [
+            "In Spring 2026 I cleaned a 40,000-row city bike dataset in pandas "
+            "and built a Tableau dashboard of weekday ridership for my stats class."
+        ],
+        "skill_ids": [],
+        "level": "demonstrated",
+    }
+
+    saved, _ = profile_result(context, target_family="data", weekly_hours=4, story=story)
+    assert saved["proposal"]["status"] == "pending"
+    stored = json.loads((tmp_path / "stories.json").read_text())["stories"]
+    assert stored[0]["skill_ids"] == ["pandas", "tableau"]
+    assert stored[0]["confirmed_at"] is None
+
+    data, _ = propose_result(context, **{**story, "proposed_claims": ["I wrote my notes by hand."]})
+    stored = json.loads((tmp_path / "stories.json").read_text())["stories"]
+    assert stored[-1]["skill_ids"] == []

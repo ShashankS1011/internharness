@@ -17,7 +17,7 @@ For a first session, track change, or new evidence. An empty story bank is valid
 
 1. Collect `target_family` (`swe`, `data`, `ai_ml`), `weekly_hours` (`0–168`), and optional `eligibility` (`citizenship`, `needs_sponsorship`, `class_year`, `degree`). Omit skipped fields; note unclear rules need manual checks.
 2. Ask for one course, project, or work example (personal action, checkable details, outcome). If none, save profile and suggest `ih-plan`.
-3. Separate `studied` vs `demonstrated`. Tag only canonical `skill_ids` directly evidenced by the claim text (`UNSUPPORTED_SKILL` rejects unsupported tags). Use a local path or truthful label (e.g. "student intake excerpt") for `source_locator`; use `null` for unknown results; never invent facts.
+3. Separate `studied` vs `demonstrated`. Pass `skill_ids=[]` and InternHarness tags the skills the claim text names; any IDs you pass must be named in the claims (`UNSUPPORTED_SKILL` otherwise). Use a local path or truthful label (e.g. "student intake excerpt") for `source_locator`; use `null` for unknown results; never invent facts.
 4. Show every proposed claim verbatim with its source, label it pending, and give `ih --root <workspace> confirm <id>`.
 
 ## Rules

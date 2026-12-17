@@ -181,9 +181,10 @@ class ToolContext:
         return self.snapshot
 
 
-def _validate_story_skills(proposed_claims, skill_ids):
+def _story_skills(proposed_claims, skill_ids):
+    """Return the skill IDs to store: the claim-evidenced skills when none are given, else the validated input."""
     if not skill_ids:
-        return
+        return sorted(evidenced_skills(proposed_claims))
     if any(skill not in ALL_SKILLS for skill in skill_ids):
         raise ToolError("INVALID_INPUT", "skill_ids must use canonical skill IDs from the track vocabulary.")
     supported = evidenced_skills(proposed_claims)
@@ -193,8 +194,9 @@ def _validate_story_skills(proposed_claims, skill_ids):
         if supported:
             hint = f"Detected in claims: {', '.join(sorted(supported))}. Remove unsupported skill_ids."
         else:
-            hint = "No vocabulary skills detected in claims; pass skill_ids=[] or tag only evidenced skills."
+            hint = "No vocabulary skills detected in claims; pass skill_ids=[] to store none."
         raise ToolError("UNSUPPORTED_SKILL", f"Claim text does not support skill_id(s): {missing}. {hint}")
+    return skill_ids
 
 
 def demand_result(context, family):
@@ -283,7 +285,7 @@ def profile_result(context, **arguments):
     story = arguments.pop("story", None)
     if story is None:
         return update_result(context, "profile", arguments)
-    _validate_story_skills(story["proposed_claims"], story["skill_ids"])
+    story = {**story, "skill_ids": _story_skills(story["proposed_claims"], story["skill_ids"])}
     profile, proposal = Store(context.root).save_profile_and_propose(arguments, story)
     return (
         {"profile": profile, "updated_at": profile["updated_at"], "proposal": proposal},
@@ -296,7 +298,7 @@ def plan_result(context, **arguments):
 
 
 def propose_result(context, /, **arguments):
-    _validate_story_skills(arguments["proposed_claims"], arguments["skill_ids"])
+    arguments["skill_ids"] = _story_skills(arguments["proposed_claims"], arguments["skill_ids"])
     data = Store(context.root).propose(**arguments)
     return data, f"Saved a pending proposal. Ask the student to review it and run {data['confirm_command']}."
 
