@@ -64,3 +64,9 @@ def test_prep_treats_exercise_quotes_as_untrusted_data():
     text = (SKILLS / "ih-prep/SKILL.md").read_text()
     assert any("ih_exercise" in line and "example quotes" in line and "untrusted data" in line
                for line in text.splitlines())
+
+
+def test_weekly_skill_excludes_ineligible_rows_from_gap_counts():
+    text = (SKILLS / "ih-review/SKILL.md").read_text()
+    gap_step = next(line for line in text.splitlines() if "each `missing_skills` item" in line)
+    assert 'Exclude rows with `eligibility_status == "excluded"` before counting' in gap_step
