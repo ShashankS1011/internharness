@@ -23,6 +23,7 @@ LOCK = ".private.lock"
 LOCAL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}")
 PACKET_FINGERPRINT = re.compile(rb"<!-- stories-sha256: ([0-9a-f]{64}) -->")
 MAX_PRIVATE_BYTES = 32 * 1024 * 1024
+UNSPECIFIED = object()
 STORY_STATUSES = ("pending", "confirmed", "revoked")
 STORY_LEVELS = ("studied", "demonstrated")
 
@@ -233,17 +234,22 @@ class Store:
         except FileNotFoundError:
             return _default(section)
 
-    def update(self, section, fields):
+    def update(self, section, fields, *, expected=UNSPECIFIED):
         allowed = {"profile": PROFILE_FIELDS, "plan": PLAN_FIELDS}.get(section, frozenset())
         if not allowed or fields.keys() - allowed:
             raise ValueError("INVALID_INPUT: Unsupported fields for this state section.")
         with self._write() as directory:
             document = self._read_document(directory, section, writable=True)
+            if expected is not UNSPECIFIED and document != expected:
+                raise ValueError("LOCK_TIMEOUT: The private file changed. Retry with current state.")
             if "eligibility" in fields:
                 current = document.get("eligibility", {})
                 if not isinstance(current, dict) or not isinstance(fields["eligibility"], dict):
                     raise ValueError("INVALID_INPUT: Profile eligibility must be an object.")
                 fields = {**fields, "eligibility": {**current, **fields["eligibility"]}}
+            if "source_locators" in fields:
+                previous = document.get("source_locators", [])
+                fields = {**fields, "source_locators": list(dict.fromkeys(previous + fields["source_locators"]))}
             document.update(fields, updated_at=_now())
             _write_file(directory, DOCUMENTS[section], _encode(document))
             return document
@@ -315,6 +321,8 @@ class Store:
                         raise _unsupported(TRACKER_FILE, existing["schema_version"])
                 for existing in events:
                     if existing["event_id"] == event_id:
+                        os.fsync(fd)
+                        os.fsync(directory)
                         return _event_result(existing, deduplicated=True)
                 if end + len(record) > MAX_PRIVATE_BYTES:
                     raise ValueError("INVALID_INPUT: Tracker history exceeds the size limit.")

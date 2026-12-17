@@ -63,6 +63,13 @@ def test_private_store_does_not_follow_links(tmp_path):
         Store(alias).update("plan", {})
 
 
+def test_profile_updates_keep_existing_eligibility_gates(tmp_path):
+    private = Store(tmp_path / "student")
+    private.update("profile", {"eligibility": {"citizenship": True}})
+    private.update("profile", {"eligibility": {"sponsorship": False}, "weekly_hours": 4})
+    assert private.read("profile")["eligibility"] == {"citizenship": True, "sponsorship": False}
+
+
 def test_tracker_deduplicates_and_recovers_an_incomplete_append(tmp_path):
     root = tmp_path / "student"
     private = Store(root)
@@ -82,6 +89,19 @@ def test_tracker_deduplicates_and_recovers_an_incomplete_append(tmp_path):
     private.append_event("track-2", "posting-1", "prepared")
     assert ledger.read_bytes().startswith(first)
     assert [row["event_id"] for row in private.read("tracker")["events"]] == ["track-1", "track-2"]
+
+
+def test_tracker_dedup_cannot_write_to_future_history(tmp_path):
+    private = Store(tmp_path / "student")
+    private.append_event("track-1", "posting-1", "saved")
+    ledger = private.root / store.TRACKER_FILE
+    with ledger.open("ab") as stream:
+        stream.write(b'{"schema_version":2,"future":"value"}\n')
+    before = ledger.read_bytes()
+    assert private.read("tracker")["events"][-1]["future"] == "value"
+    with pytest.raises(ValueError, match="UNSUPPORTED_SCHEMA"):
+        private.append_event("track-1", "posting-1", "saved")
+    assert ledger.read_bytes() == before
 
 
 def test_schema_migration_keeps_original_and_future_version_is_read_only(tmp_path, monkeypatch):
@@ -134,3 +154,17 @@ def test_confirmation_and_packet_fingerprints_follow_story_edits(tmp_path):
     assert stories_digest(private.read("stories")) != private.packet_fingerprints()["posting"]
     with pytest.raises(ValueError, match="NOT_FOUND"):
         private.confirm(proposal["proposal_id"])
+
+
+def test_empty_and_corrupted_claim_records_fail_before_grounding(tmp_path):
+    private = Store(tmp_path / "student")
+    with pytest.raises(ValueError, match="at least one nonempty"):
+        private.propose("source", "Class project", "Context", "Action", None, [], [], "demonstrated")
+    proposal = private.propose(
+        "source", "Class project", "Context", "Action", None, ["I ran the test."], [], "demonstrated",
+    )
+    private.confirm(proposal["proposal_id"])
+    document = private.read("stories")
+    document["stories"][0]["claims"][0]["claim_id"] = "invalid\nclaim-id"
+    with pytest.raises(ValueError, match="safe and unique"):
+        confirmed_stories(document)
