@@ -242,3 +242,63 @@ def test_retired_complete_board_closes_postings_after_stale_days():
     closed = close_stale_postings(state, observed_at="2026-12-22T12:00:00Z")
     assert closed == [ROW["id"]]
     assert state["postings"][ROW["id"]]["closed_at"] == "2026-12-22T12:00:00Z"
+
+
+def test_not_attempted_rotated_board_never_closes_postings():
+    wd_a = "workday:alpha/wd5/external"
+    wd_b = "workday:beta/wd5/external"
+    row_a = {
+        **ROW,
+        "id": f"{wd_a}:R1",
+        "company": "Alpha",
+        "ats": "workday",
+        "url": "https://alpha.wd5.myworkdayjobs.com/External/job/Alpha-Intern_R1",
+    }
+    row_b = {
+        **ROW,
+        "id": f"{wd_b}:R2",
+        "company": "Beta",
+        "ats": "workday",
+        "url": "https://beta.wd5.myworkdayjobs.com/External/job/Beta-Intern_R2",
+    }
+
+    # Initial run observes both boards as complete.
+    state = apply_poll(
+        empty_state(),
+        [
+            {"board": wd_a, "ats": "workday", "ok": True, "complete": True, "postings": [row_a]},
+            {"board": wd_b, "ats": "workday", "ok": True, "complete": True, "postings": [row_b]},
+        ],
+        observed_at="2026-12-16T10:00:00Z",
+    )
+    assert state["postings"][row_b["id"]]["missing_count"] == 0
+    assert state["postings"][row_b["id"]]["closed_at"] is None
+
+    # Next 10 runs only poll wd_a (wd_b is rotated out / not attempted).
+    for i in range(1, 11):
+        ts = f"2026-12-16T10:{i * 5:02d}:00Z"
+        only_a = [{"board": wd_a, "ats": "workday", "ok": True, "complete": True, "postings": [row_a]}]
+        state = apply_poll(state, only_a, observed_at=ts)
+        rec_b = state["postings"][row_b["id"]]
+        assert rec_b["missing_count"] == 0
+        assert rec_b["closed_at"] is None
+        assert state["boards"][wd_b]["last_success_at"] == "2026-12-16T10:00:00Z"
+        main_feed, _ = build_feeds(state, only_a, generated_at=ts)
+        assert {p["id"] for p in main_feed["postings"]} == {row_a["id"], row_b["id"]}
+
+    # Once wd_b IS polled again (complete, empty) twice, normal 2-miss closure resumes.
+    state = apply_poll(
+        state,
+        [{"board": wd_b, "ats": "workday", "ok": True, "complete": True, "postings": []}],
+        observed_at="2026-12-16T11:00:00Z",
+    )
+    assert state["postings"][row_b["id"]]["missing_count"] == 1
+    assert state["postings"][row_b["id"]]["closed_at"] is None
+
+    state = apply_poll(
+        state,
+        [{"board": wd_b, "ats": "workday", "ok": True, "complete": True, "postings": []}],
+        observed_at="2026-12-16T11:40:00Z",
+    )
+    assert state["postings"][row_b["id"]]["missing_count"] == 2
+    assert state["postings"][row_b["id"]]["closed_at"] == "2026-12-16T11:40:00Z"

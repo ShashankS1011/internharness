@@ -178,3 +178,41 @@ def test_workflow_yaml_contains_enrich_cache_concurrency_and_pinned_actions():
             if uses and not uses.startswith("actions/deploy-pages@v"):
                 ref = uses.split("@", 1)[1]
                 assert len(ref) == 40, f"action not SHA-pinned: {uses}"
+
+
+def test_cli_poll_rotation_and_workflow_pacing(tmp_path, monkeypatch):
+    from internharness.registry import WORKDAY_ROTATION_GROUPS, load_registry, select_boards
+
+    seen_keys = []
+
+    async def fake_poll(boards):
+        seen_keys.clear()
+        seen_keys.extend(b.key for b in boards)
+        return []
+
+    monkeypatch.setattr(cli, "poll_boards", fake_poll)
+    out = tmp_path / "wd.json"
+
+    expected = [
+        b.key
+        for b in select_boards(
+            load_registry(), providers=["workday"], shard=0, total=8,
+            rotation=1, rotation_groups=WORKDAY_ROTATION_GROUPS,
+        )
+    ]
+    assert cli.main(["poll", "--ats", "workday", "--shard", "0", "--of", "8", "--rotation", "1", "--out", str(out)]) == 0
+    assert seen_keys == expected
+
+    # --rotation auto selects a valid group.
+    assert cli.main(["poll", "--ats", "workday", "--shard", "0", "--of", "8", "--rotation", "auto", "--out", str(out)]) == 0
+    assert 0 < len(seen_keys) < len(select_boards(load_registry(), providers=["workday"], shard=0, total=8))
+
+    # Invalid --rotation fails cleanly.
+    assert cli.main(["poll", "--ats", "workday", "--rotation", "99", "--out", str(out)]) == 1
+    assert cli.main(["poll", "--ats", "workday", "--rotation", "bogus", "--out", str(out)]) == 1
+
+    # Workflow passes --rotation and limits matrix max-parallel.
+    wf_path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "poll.yml"
+    raw = wf_path.read_text(encoding="utf-8")
+    assert "max-parallel: 3" in raw
+    assert '--rotation "$rotation"' in raw

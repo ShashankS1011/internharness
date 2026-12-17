@@ -15,7 +15,13 @@ from .enrich import DETAIL_BUDGET_PER_HOST, enrich_state, load_cache, save_cache
 from .feed import build_feeds
 from .history import build_seed_history, load_seed_history
 from .poll import poll_boards
-from .registry import ATS, load_registry, select_boards
+from .registry import (
+    ATS,
+    WORKDAY_ROTATION_GROUPS,
+    load_registry,
+    rotation_slot,
+    select_boards,
+)
 from .state import apply_poll, extract_deep_cursors, load_state
 
 POSTING_FIELDS = {
@@ -60,9 +66,21 @@ def summarize(results: list[dict]) -> list[str]:
 def run_poll(args) -> None:
     if (args.shard is None) != (args.of is None):
         raise ValueError("--shard and --of must be supplied together")
+    rotation = None
+    rotation_groups = getattr(args, "rotation_groups", WORKDAY_ROTATION_GROUPS)
+    raw_rotation = getattr(args, "rotation", None)
+    if raw_rotation is not None:
+        if raw_rotation == "auto":
+            rotation = rotation_slot(groups=rotation_groups)
+        else:
+            try:
+                rotation = int(raw_rotation)
+            except ValueError as exc:
+                raise ValueError(f"invalid --rotation value: {raw_rotation!r}") from exc
     boards = select_boards(
         load_registry(args.registry), providers=args.ats,
         shard=0 if args.shard is None else args.shard, total=1 if args.of is None else args.of,
+        rotation=rotation, rotation_groups=rotation_groups,
     )
     if args.board:
         requested = set(args.board)
@@ -269,6 +287,16 @@ def main(argv=None) -> int:
     poll.add_argument("--board", action="append", help="Restrict to this board ID. Repeat to select more.")
     poll.add_argument("--shard", type=int, help="Zero-based shard index")
     poll.add_argument("--of", type=int, help="Total number of shards")
+    poll.add_argument(
+        "--rotation",
+        help="Workday rotation group (zero-based index or 'auto' for current 10-minute UTC slot)",
+    )
+    poll.add_argument(
+        "--rotation-groups",
+        type=int,
+        default=WORKDAY_ROTATION_GROUPS,
+        help=f"Total Workday rotation groups (default: {WORKDAY_ROTATION_GROUPS})",
+    )
     poll.add_argument("--state", type=Path, help="Optional state file for Workday deep-sweep cursors")
     poll.add_argument("--out", type=Path, required=True)
     poll.set_defaults(run=run_poll)
