@@ -165,12 +165,18 @@ EXPLICIT_CHOICE = re.compile(r"\b(?:at least\s+)?one\s+of\b(?:\s+the\s+following
 EXPLICIT_SEPARATOR = re.compile(r"\s*,\s*(?:(?:and/or|or|and)\s+)?|\s+(?:and/or|or|and)\s+", re.I)
 COUNTED_EXAMPLES = re.compile(
     r"\b(?:at least\s+one|one\s+or\s+more|one|any|an?)\s+(?!of\b)[\w-]+(?:\s+[\w-]+)*"
-    r"(?:\s*\((?P<parenthetical>[^()]+)\)|\s+such\s+as\s+(?P<examples>[^()]+))\s*[.!?]*$", re.I,
+    r"(?:\s*\((?P<parenthetical>[^()]+)\)|(?:\s*,\s*|\s+)such\s+as\s+(?P<examples>[^()]+))"
+    r"\s*[.!?]*$", re.I,
 )
 EXAMPLE_TAIL = re.compile(r"(?:,\s*|\s+)(?:etc\.?|or similar|and the like)$", re.I)
+EXAMPLE_INTRO = r"\s*(?:e\.g\.|for example\b)\s*[:,]?\s*"
 PARENTHETICAL = re.compile(r"\s*\(([^()]+)\)\s*[.!?]*$")
+ILLUSTRATION = re.compile(rf"\s*\({EXAMPLE_INTRO}(?P<examples>[^()]+)\)", re.I)
 BEFORE_CHOICE = re.compile(r"(?:,\s*(?:and\s+)?|\s+and\s+)$", re.I)
+CHOICE_JOIN = re.compile(r",\s*(?:(?:and|plus|as well as)\s+)?|\s+(?:and|plus|as well as)\s+", re.I)
+EITHER = re.compile(r"\beither\b", re.I)
 AFTER_CHOICE = re.compile(r",\s*(?:plus|as well as)\s+", re.I)
+AFTER_EXAMPLE_CHOICE = re.compile(r",\s*and\s+(?=([^,]+?)\s*[.!?]*$)", re.I)
 SLASH_CHOICE = re.compile(r"(?<=[\w+])\s*/\s*(?=\w)")
 CHOICE_SUFFIX = re.compile(
     r"^\s*(?:[.!?)]|$|(?:experience|proficiency|knowledge|familiarity|skills?|"
@@ -305,17 +311,43 @@ def _split_modal_clauses(clause: str, skills: re.Pattern):
         yield clause[start:].strip()
 
 
-def _split_choice_clause(quote: str):
-    """Keep independent requirements joined outside an explicit list."""
+def _split_choice_clause(quote: str, skills: re.Pattern):
+    """Keep independent requirements joined outside a choice list."""
     choice = EXPLICIT_CHOICE.search(quote)
-    if choice is None:
-        yield quote
-        return
-    before = BEFORE_CHOICE.search(quote[:choice.start()])
-    after = AFTER_CHOICE.search(quote, choice.end())
+    if choice:
+        before = BEFORE_CHOICE.search(quote[:choice.start()])
+        after = AFTER_CHOICE.search(quote, choice.end())
+    else:
+        before = after = None
+        for join in reversed(list(CHOICE_JOIN.finditer(quote))):
+            prefix = quote[:join.start()]
+            if prefix.count("(") != prefix.count(")") or (
+                EITHER.search(prefix) and not CHOICE_SEPARATOR.search(prefix)
+            ):
+                continue
+            trailing = AFTER_CHOICE.search(quote, join.end())
+            end = trailing.start() if trailing else len(quote)
+            parenthetical = PARENTHETICAL.search(quote, join.end(), end)
+            conjunction = join.group().strip(" ,\t\n")
+            if (
+                COUNTED_EXAMPLES.match(quote, join.end(), end)
+                or EITHER.match(quote, join.end(), end) and CHOICE_SEPARATOR.search(quote, join.end(), end)
+                or parenthetical and conjunction and not CHOICE_SEPARATOR.search(quote, 0, parenthetical.start())
+                and (
+                    CHOICE_SEPARATOR.search(parenthetical[1]) or SLASH_CHOICE.search(parenthetical[1])
+                )
+            ):
+                before, after = join, trailing
+                break
+        if after is None:
+            trailing = AFTER_EXAMPLE_CHOICE.search(quote)
+            if trailing and skills.fullmatch(trailing[1]):
+                counted = COUNTED_EXAMPLES.search(quote, 0, trailing.start())
+                if counted and counted["examples"] and CHOICE_SEPARATOR.search(counted["examples"]):
+                    after = trailing
     if before:
         yield quote[:before.start()].rstrip()
-    start = choice.start() if before else 0
+    start = before.end() if before else 0
     end = after.start() if after else len(quote)
     yield quote[start:end].rstrip()
     if after:
@@ -330,6 +362,7 @@ def _qualifications(text: str, skills: re.Pattern):
             section = _heading(item)
             if section is not None:
                 scope, heading, item = section
+                item = BULLET.sub("", item, count=1)
             if not item or scope == "other":
                 continue
             intro, newline, _ = item.partition("\n")
@@ -352,7 +385,7 @@ def _qualifications(text: str, skills: re.Pattern):
                     kind = scope or "core"
                 else:
                     continue
-                for evidence in _split_choice_clause(quote):
+                for evidence in _split_choice_clause(quote, skills):
                     yield kind, heading, evidence
 
 
@@ -364,8 +397,17 @@ def _hits(skills: re.Pattern, clause: str) -> list[re.Match]:
             or not any(start <= match.start() < end for start, end in unrelated_testing))
         and (match.lastgroup != "r"
              or R_PREFIX.search(clause[:match.start()]) and R_SUFFIX.match(clause[match.end():]))
-                item = BULLET.sub("", item, count=1)
     ]
+
+
+def _has_requirement_cue(quote: str, skills: re.Pattern) -> bool:
+    if QUALIFIER.match(quote):
+        return True
+    strong = STRONG_SKILL.match(quote)
+    if not strong:
+        return False
+    rest = quote[strong.end():]
+    return bool(_hits(skills, rest) and (skills.match(rest) or SKILL_NOUN.search(rest)))
 
 
 def _choice_skills(clause: str, skills: re.Pattern, explicit: re.Match | None) -> tuple[str, ...] | None:
@@ -400,16 +442,6 @@ def _choice_skills(clause: str, skills: re.Pattern, explicit: re.Match | None) -
         if index < len(arms) - 1 and after.strip(".,;)* "):
             return None
         if index == len(arms) - 1 and not CHOICE_SUFFIX.match(after):
-def _has_requirement_cue(quote: str, skills: re.Pattern) -> bool:
-    if QUALIFIER.match(quote):
-        return True
-    strong = STRONG_SKILL.match(quote)
-    if not strong:
-        return False
-    rest = quote[strong.end():]
-    return bool(_hits(skills, rest) and (skills.match(rest) or SKILL_NOUN.search(rest)))
-
-
             return None
         choices.append(hit.lastgroup)
     return tuple(dict.fromkeys(choices)) if len(set(choices)) > 1 else None
@@ -417,7 +449,8 @@ def _has_requirement_cue(quote: str, skills: re.Pattern) -> bool:
 
 def _example_skills(examples: str, skills: re.Pattern) -> tuple[str, ...]:
     """Map standalone list members and skip examples outside the family vocabulary."""
-    body = EXAMPLE_TAIL.sub("", examples.strip().rstrip(".!?"))
+    body = re.sub(rf"^{EXAMPLE_INTRO}", "", examples, count=1, flags=re.I)
+    body = EXAMPLE_TAIL.sub("", body.strip().rstrip(".!?"))
     choices = []
     for arm in EXPLICIT_SEPARATOR.split(body):
         arm = arm.strip()
@@ -427,20 +460,43 @@ def _example_skills(examples: str, skills: re.Pattern) -> tuple[str, ...]:
     return tuple(dict.fromkeys(choices))
 
 
+def _split_illustration(quote: str, skills: re.Pattern):
+    """Preserve named prerequisites alongside an attached illustrative list."""
+    illustration = ILLUSTRATION.search(quote)
+    if illustration and not EXPLICIT_CHOICE.search(quote):
+        prefix = quote[:illustration.start()].rstrip()
+        if _hits(skills, prefix):
+            yield prefix
+            end = illustration.end() if quote[illustration.end():].strip(".!? ") else len(quote)
+            yield quote[illustration.start():end].lstrip()
+            return
+    yield quote
+
+
 def _extract(posting: dict, description: dict, family: str) -> tuple[list[dict], list[dict]]:
     skills = SKILLS[family]
     requirements = []
     review = []
     seen = set()
     url = safe_url(posting["url"])
-    for kind, heading, quote in _qualifications(description["text"], skills):
+    qualifications = (
+        (kind, heading, quote)
+        for kind, heading, qualification in _qualifications(description["text"], skills)
+        for quote in _split_illustration(qualification, skills)
+    )
+    for kind, heading, quote in qualifications:
         # Keep examples compact and retain whole requirements.
         if len(quote) > 800:
             continue
         clause = quote
         hits = _hits(skills, clause)
-        examples = COUNTED_EXAMPLES.search(clause)
+        counted = COUNTED_EXAMPLES.search(clause)
+        examples = (counted["parenthetical"] or counted["examples"]) if counted else None
         refinement = PARENTHETICAL.search(clause)
+        if not examples:
+            illustration = ILLUSTRATION.search(clause)
+            if illustration:
+                examples = illustration["examples"]
         if refinement and any(hit.end() == refinement.start() for hit in hits):
             examples = None
             if CHOICE_SEPARATOR.search(refinement[1]):
@@ -461,7 +517,7 @@ def _extract(posting: dict, description: dict, family: str) -> tuple[list[dict],
             for hit in hits
         )
         if examples:
-            groups = (_example_skills(examples["parenthetical"] or examples["examples"], skills),)
+            groups = (_example_skills(examples, skills),)
         elif alternative:
             choice = _choice_skills(clause, skills, explicit)
             if choice is None:
