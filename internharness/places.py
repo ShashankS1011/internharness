@@ -104,6 +104,7 @@ US_CITIES: dict[str, str] = {
     "new orleans": "LA", "new york": "NY", "new york city": "NY", "niskayuna": "NY", "novi": "MI",
     "nyc": "NY", "oakland": "CA", "oklahoma city": "OK", "omaha": "NE", "orlando": "FL",
     "oshkosh": "WI", "palo alto": "CA", "parsippany": "NJ", "pasadena": "CA", "pensacola": "FL",
+    "the woodlands": "TX", "camp hill": "PA", "los altos": "CA", "waukesha": "WI",
     "peoria": "IL", "philadelphia": "PA", "phoenix": "AZ", "pittsburgh": "PA", "plano": "TX",
     "poughkeepsie": "NY", "princeton": "NJ", "providence": "RI", "provo": "UT", "raleigh": "NC",
     "redmond": "WA", "redwood city": "CA", "reno": "NV", "reston": "VA", "richardson": "TX",

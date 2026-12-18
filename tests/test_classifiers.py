@@ -167,3 +167,65 @@ def test_site_category_table(title, role_family, expected):
     assert result == expected
     if result is not None:
         assert result in SITE_CATEGORIES
+
+
+@pytest.mark.parametrize(("title", "expected"), [
+    # Tech roles a hand audit of hidden postings found missing.
+    ("Algorithm Engineering Intern", "AI/ML"),
+    ("Research Engineer Intern - Environments, Data and Post-Training", "AI/ML"),
+    ("Research Internship — RL", "AI/ML"),
+    ("Blizzard 2027 Summer Internships - Applied Science (PhD)", "AI/ML"),
+    ("Technology Intern - Summer 2027", "IT & Security"),
+    ("Intern - Technology, AMAIS", "IT & Security"),
+    ("University, Digital Transformation Analyst - Spring Intern", "IT & Security"),
+    ("Intern, Network Technician (On-Site - La Crosse, WI)", "IT & Security"),
+    ("PhD Research Intern, Networking - 2027", "IT & Security"),
+    ("IT Contact Support Intern, Pensacola, Florida - Onsite Opportunity", "IT & Security"),
+    ("Autonomy Intern - Summer 2027", "Hardware & Embedded"),
+    ("Camera Systems Engineering Intern - Summer 2027", "Hardware & Embedded"),
+    ("Systems Engineering Intern (Commercial) (Summer)", "Hardware & Embedded"),
+    ("Electrical Components Engineer Intern (Summer 2027) (Onsite)", "Hardware & Embedded"),
+    ("Power Electronics Intern (Winter 2027)", "Hardware & Embedded"),
+    ("Instrumentation & Controls Engineer Intern or Co-Op (Summer 2027)", "Hardware & Embedded"),
+    ("Chip Architecture Intern – Summer 2027", "Hardware & Embedded"),
+    ("DFT Engineering Intern", "Hardware & Embedded"),
+    ("AMS CAD Engineer Intern", "Hardware & Embedded"),
+    ("Space GNC Intern (Summer 2027)", "Hardware & Embedded"),
+    ("Intern, RISC-V CPU (USA)", "Hardware & Embedded"),
+    ("System Test Intern (Summer 2027)", "Hardware & Embedded"),
+    ("Robotics Intern, Human-Machine Interaction Research", "Hardware & Embedded"),
+    ("Extreme Programming Engineer Intern - Summer 2027", "Software"),
+    ("Federal Work Study - Website Development Intern", "Software"),
+    ("Summer 2027 Technical Project/Program Management Intern- Master's", "Product"),
+    ("2027 Summer Internship - Data Management", "Data"),
+    # Look-alikes that must stay hidden.
+    ("Energy & Infrastructure Intern", None),
+    ("Finance Reporting & Analytics Intern (Year-Round)", None),
+    ("Radiology Tech Intern / Casual", None),
+    ("2027 Buildings and Systems Engineering Summer Intern", None),
+    ("Industrial & Systems Engineering Intern", None),
+    ("Business Systems Analyst Intern", None),
+    ("Inside Sales Engineer Intern", None),
+    ("Design Engineering Intern - Networking Event with AECOM – Raleigh, NC", None),
+    ("Networking Strategy and Execution Intern MBA", None),
+])
+def test_site_category_audit_cases(title, expected):
+    assert site_category(title, "Other") == expected
+
+
+@pytest.mark.parametrize(("location", "expected"), [
+    ("Camp Hill PA, 17011, Center Street Building 2A", "US"),
+    ("Plano TX 75024", "US"),
+    ("The Woodlands", "US"),
+    ("Bloomington-MN", "US"),
+    ("Beth Israel Lahey Health", "Unknown"),
+    ("Tbilisi, Georgia", "Non-US"),
+    ("Atlanta, Georgia", "US"),
+    ("Kuala Lumpur Malaysia", "Non-US"),
+    ("Penang, Malaysia - Grande", "Non-US"),
+    ("Munich-DE", "Non-US"),
+    ("Lebanon, PA", "US"),
+    ("Dublin, OH", "US"),
+])
+def test_geography_audit_cases(location, expected):
+    assert geography([location]) == expected

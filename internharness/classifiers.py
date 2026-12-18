@@ -19,7 +19,6 @@ from .places import (
     STATE_CODES_SET,
     STATE_NAME_TO_CODE,
     US_CITIES,
-    US_STATES,
     US_TERRITORY_CODES_SET,
     WORLD_CITIES,
     city_key,
@@ -63,8 +62,9 @@ SITE_CATEGORY_TABLE: tuple[tuple[str, str], ...] = (
     (
         "Product",
         r"\b(?:(?:associate\s+|technical\s+|ai\s+|data\s+|digital\s+|hardware\s+|software\s+|platform\s+)?product\s+manag(?:er|ement)"
-        r"|product\s+owner|technical\s+program\s+manag(?:er|ement)|\b(?:apm|tpm)\b"
-        r"|(?:product|ux|ui(?:/ux)?|ux/ui|interaction|user\s+experience|design\s+systems?)\s+(?:design(?:er)?|research(?:er)?|intern(?:ship)?|co[\s-]?op)"
+        r"|product\s+owner|technical\s+(?:project|program)(?:\s*/\s*(?:project|program))?\s+manag(?:er|ement)|\b(?:apm|tpm)\b"
+        r"|(?:product|ux|ui(?:/ux)?|ux/ui|user\s+experience|design\s+systems?)\s+(?:design(?:er)?|research(?:er)?|intern(?:ship)?|co[\s-]?op)"
+        r"|interaction\s+design(?:er)?"
         r"|(?:ux|ui/ux|ux/ui)\b)",
     ),
     (
@@ -72,6 +72,8 @@ SITE_CATEGORY_TABLE: tuple[tuple[str, str], ...] = (
         r"\b(?:machine\s+learning|deep\s+learning|artificial\s+intelligence|computer\s+vision|natural\s+language\s+processing"
         r"|generative\s+ai|genai|agentic\s+ai|applied\s+scientist|research\s+scientist|ml\s+research|ai\s+research"
         r"|robot\s+learning|reinforcement\s+learning|foundation\s+models?|speech\s+recognition|multimodal"
+        r"|algorithms?\s+(?:eng(?:ineer(?:ing)?)?|dev(?:eloper|elopment)?|research(?:er)?|intern(?:ship)?|co[\s-]?op)"
+        r"|post[\s-]?training|pre[\s-]?training|\brl\b|research\s+eng(?:ineer(?:ing)?)?|applied\s+science"
         r"|(?:ai|ml|nlp|llms?)\s*(?:/\s*(?:ai|ml))?\s*(?:eng(?:ineer(?:ing)?)?|dev(?:eloper)?|scientist|research(?:er)?|intern(?:ship)?|co[\s-]?op|infrastructure|systems?|platform|modeling|software|data|product\s+analyst|solution\s+engineer|performance)"
         r"|(?:intern(?:ship)?|co[\s-]?op)\s*[-–:,]\s*(?:ai(?:/ml)?|ml|nlp|llms?)\b"
         r"|\b(?:ai/ml|ml/ai)\b)",
@@ -80,7 +82,7 @@ SITE_CATEGORY_TABLE: tuple[tuple[str, str], ...] = (
         "Data",
         r"\b(?:data\s+sci(?:ence|entist)|data\s+eng(?:ineer(?:ing)?)?|data\s+analyst|data\s+analytics?"
         r"|analytics?\s+eng(?:ineer(?:ing)?)?|business\s+intelligence|\bbi\s+(?:analyst|dev(?:eloper)?|eng(?:ineer(?:ing)?)?|intern)"
-        r"|data\s+(?:platform|infrastructure|architecture|architect|modeling|warehouse|pipeline|governance|ops|operations|intern(?:ship)?|co[\s-]?op)"
+        r"|data\s+(?:platform|infrastructure|architecture|architect|modeling|warehouse|pipeline|governance|management|ops|operations|intern(?:ship)?|co[\s-]?op)"
         r"|biostatistics|statistical\s+programming|bioinformatics|computational\s+(?:biology|science|research|cognitive)"
         r"|product\s+analyst|decision\s+science|applied\s+analytics?)\b",
     ),
@@ -91,6 +93,8 @@ SITE_CATEGORY_TABLE: tuple[tuple[str, str], ...] = (
         r"|penetration\s+test(?:er|ing)|red\s+team|blue\s+team|soc\s+analyst|threat\s+(?:intel(?:ligence)?|detection|hunting)|identity\s+(?:and|&)\s+access|\biam\b"
         r"|devops|devsecops|site\s+reliability|\bsre\b|cloud\s+(?:eng(?:ineer(?:ing)?)?|infrastructure|architect(?:ure)?|operations?|ops|platform|systems?|intern(?:ship)?)"
         r"|network\s+(?:eng(?:ineer(?:ing)?)?|operations?|admin(?:istrator)?|architect|intern(?:ship)?)"
+        r"|digital\s+transformation|technology\s+(?:intern(?:ship)?|co[\s-]?op|analyst)|tech\s+(?:intern(?:ship)?|incubation)"
+        r"|\bit\s+contact\s+support|(?:intern(?:ship)?|co[\s-]?op)\s*[-–—,:]\s*technology\b|network(?:ing)?\s+technician|\bnetworking\b(?!\s+(?:event|strategy|reception|night|session))|digital\s+solutions"
         r"|information\s+technology|enterprise\s+technology|\bit\s+(?:intern(?:ship)?|co[\s-]?op|operations?|support|service\s+desk|help\s*desk|infrastructure|systems?|security|eng(?:ineer(?:ing)?)?|analyst|admin(?:istrator)?|applications?|architect(?:ure)?|networking|cloud|desktop)"
         r"|(?:help\s*desk|service\s+desk|desktop\s+support|tech(?:nical)?\s+support)\s+(?:intern(?:ship)?|co[\s-]?op|analyst|specialist|technician)"
         r"|systems?\s+admin(?:istrator|istration)?|sysadmin|database\s+admin(?:istrator|istration)?|\bdba\b|linux\s+admin"
@@ -110,7 +114,12 @@ SITE_CATEGORY_TABLE: tuple[tuple[str, str], ...] = (
         r"|robotics?(?:\s+(?:eng(?:ineer(?:ing)?)?|software|systems?|perception|autonomy|intern(?:ship)?|co[\s-]?op))?"
         r"|mechatronics?|autonomy\s+eng(?:ineer(?:ing)?)?|autonomous\s+(?:systems?|vehicles?|driving)\s+eng(?:ineer(?:ing)?)?"
         r"|avionics?|gnc\s+eng(?:ineer(?:ing)?)?|photonics?\s+eng(?:ineer(?:ing)?)?|quantum\s+(?:hardware|computing|compilation|eng(?:ineer(?:ing)?)?)"
-        r"|(?:test|validation|verification)\s+eng(?:ineer(?:ing)?)?)\b",
+        r"|(?:test|validation|verification)\s+eng(?:ineer(?:ing)?)?"
+        r"|(?:camera|imaging|vision)\s+systems?|systems?\s+eng(?:ineer(?:ing)?)?|power\s+electronics?"
+        r"|chip\s+(?:architecture|design|eng(?:ineer(?:ing)?)?)|\bdft\b|design[\s-]for[\s-]test|\bams\s+(?:cad|design|circuit|eng(?:ineer(?:ing)?)?)"
+        r"|\bgnc\b|\bhpc\b|\bcpu\b|\bgpu\b|risc[\s-]?v|\b5g\b|systems?\s+test(?:ing)?"
+        r"|electrical(?:\s+[a-z]+)?\s+eng(?:ineer(?:ing)?)?|electrical\s+(?:intern(?:ship)?|co[\s-]?op)"
+        r"|(?:instrumentation\s*(?:&|and)\s*)?controls?\s+eng(?:ineer(?:ing)?)?|autonomy|autonomous|perception)\b",
     ),
     (
         "Software",
@@ -126,7 +135,7 @@ SITE_CATEGORY_TABLE: tuple[tuple[str, str], ...] = (
         r"|quality\s+assurance\s+(?:eng(?:ineer(?:ing)?)?|analyst|intern(?:ship)?)|\bsdet\b"
         r"|applications?\s+(?:dev(?:eloper|elopment)?|eng(?:ineer(?:ing)?)?)|systems?\s+(?:software|dev(?:eloper|elopment)?|programmer)"
         r"|(?:intern\s+|student\s+|summer\s+|spring\s+|fall\s+)?(?:dev(?:eloper)?|programmer)\b"
-        r"|programming\s+intern|coding\s+intern|salesforce\s+dev(?:eloper)?|servicenow\s+dev(?:eloper)?|sap\s+dev(?:eloper)?)\b",
+        r"|programming\s+(?:intern|eng(?:ineer(?:ing)?)?)|website\s+dev(?:eloper|elopment)?|coding\s+intern|salesforce\s+dev(?:eloper)?|servicenow\s+dev(?:eloper)?|sap\s+dev(?:eloper)?)\b",
     ),
 )
 SITE_CATEGORY_RULES = tuple((cat, re.compile(pat, re.I)) for cat, pat in SITE_CATEGORY_TABLE)
@@ -165,6 +174,9 @@ _NON_TECH_EXCLUSION_RE = re.compile(
     r"|retail\s+(?:intern|store|management|operations?)|store\s+(?:manager|operations?|intern)|merchandising|hospitality|culinary|food\s+service"
     r"|(?:accounting|audit|tax|treasury|corporate\s+finance|investment\s+banking|private\s+equity|wealth\s+management|actuarial|underwriting|financial\s+planning|fp&a|credit\s+risk)\b"
     r"|finance\s*(?:&|and)\s*(?:ai|analytics?|data|reporting|accounting)"
+    r"|finance\s+reporting|energy\s*(?:&|and)\s*infrastructure|industrial\s*(?:&|and)\s*systems|business\s+systems"
+    r"|(?:radiology|radiologic|surgical|pharmacy|lab(?:oratory)?|veterinary|vet|sterile\s+processing|patient\s+care|ultrasound|x[\s-]?ray|mri|ct)\s+tech(?:nician|nologist)?"
+    r"|buildings?\s*(?:&|and)\s*systems"
     r"|financial\s+(?:analyst|data\s+analyst|reporting)"
     r"|(?:mechanical|civil|structural|chemical|environmental|geotechnical|mining|petroleum|metallurgical|agricultural|industrial|manufacturing|packaging|process|plant|construction|roadway|traffic|bridge|water\s+resources?|hvac|facilities|biomedical)\s+eng(?:ineer(?:ing)?)?"
     r"|field\s+eng(?:ineer(?:ing)?)?\s+intern.*(?:civil|construction|heavy)"
@@ -232,6 +244,20 @@ _FOREIGN_COUNTRIES_PATTERN = "|".join(
     )
 )
 _FOREIGN_COUNTRY_RE = re.compile(rf"\b(?:{_FOREIGN_COUNTRIES_PATTERN})\b", re.I)
+
+
+def _foreign_country_in(text: str) -> bool:
+    """True when a foreign country name stands as its own place.
+
+    A country word inside a name ("Beth Israel Lahey Health") does not count. The word
+    must start the text, follow a separator, or end the text ("Kuala Lumpur Malaysia").
+    """
+    for m in _FOREIGN_COUNTRY_RE.finditer(text):
+        before = text[: m.start()].rstrip()
+        after = text[m.end():].lstrip()
+        if not before or before[-1] in ",;/|(.-–—:" or not after or after[0] in ",;/|)-–—:":
+            return True
+    return False
 _FOREIGN_UK_UAE_RE = re.compile(r"(?:^|[\s,;:/(|–-])(?-i:UK|UAE)(?=[\s,;:/)|–-]|$)")
 _FOREIGN_ISO3_RE = re.compile(
     r"(?:^|[\s,;:/(|–-])(?P<iso3>" + "|".join(sorted(FOREIGN_ISO3_CODES)) + r")(?=[\s,;:/)|–-]|$)"
@@ -280,6 +306,8 @@ _STATE_PREFIX_RE = re.compile(
 _STATE_SPACE_CITY_RE = re.compile(
     r"^\s*(?P<state>[A-Z]{2})\s+(?P<rest>[A-Za-z][\w .'’-]+)"
 )
+_CITY_STATE_SUFFIX_RE = re.compile(r"^(?P<city>[A-Za-z][A-Za-z .'’]{2,40}?)\s*[-_ ]\s*(?P<state>[A-Z]{2})(?:\s*-\s*\d{1,4})?\s*$")
+_STATE_ZIP_RE = re.compile(r"(?:^|[\s,])(?P<state>[A-Z]{2})\s*,?\s*\d{5}(?:-\d{4})?\b")
 _REMOTE_STATE_RE = re.compile(r"^\s*remote\s*[-–—:,/\s]\s*(?P<state>[A-Z]{2})\s*$", re.I)
 _US_PREFIX_STATE_RE = re.compile(r"\b(?:US|USA)\s*[-–—.]\s*(?P<state>[A-Z]{2})(?=\s*[-–—.,\s]|$)")
 _FOREIGN_ISO2_PREFIX_RE = re.compile(r"^\s*(?P<cc>[A-Z]{2})\s*[-–—]\s*[A-Za-z]")
@@ -442,7 +470,7 @@ def _extract_us_subparts_from_mixed(text: str) -> tuple[list[str], set[str]]:
     us_parts: list[str] = []
     states: set[str] = set()
     for sp in subparts:
-        if _FOREIGN_COUNTRY_RE.search(sp) or _FOREIGN_UK_UAE_RE.search(sp) or _FOREIGN_ISO3_RE.search(sp):
+        if _foreign_country_in(sp) or _FOREIGN_UK_UAE_RE.search(sp) or _FOREIGN_ISO3_RE.search(sp):
             continue
         if _find_foreign_city_in_text(sp):
             continue
@@ -462,7 +490,7 @@ def _classify_single_part(part: str) -> tuple[str, set[str], str]:
     # 1. Explicit US country markers (e.g. "United States", "USA", "US-CA-Santa Clara", "Remote - US").
     has_explicit_us = bool(_EXPLICIT_US_RE.search(text))
     has_foreign_country = bool(
-        _FOREIGN_COUNTRY_RE.search(text) or _FOREIGN_UK_UAE_RE.search(text) or _FOREIGN_ISO3_RE.search(text)
+        _foreign_country_in(text) or _FOREIGN_UK_UAE_RE.search(text) or _FOREIGN_ISO3_RE.search(text)
     )
     if has_explicit_us:
         if has_foreign_country:
@@ -496,7 +524,7 @@ def _classify_single_part(part: str) -> tuple[str, set[str], str]:
     if (
         m_unambig_us
         and m_unambig_us.group("state") in STATE_CODES_SET - _AMBIGUOUS_STATE_COUNTRY_CODES
-        and not _FOREIGN_COUNTRY_RE.search(text[m_unambig_us.end():])
+        and not _foreign_country_in(text[m_unambig_us.end():])
         and not _FOREIGN_ISO3_RE.search(text[m_unambig_us.end():])
     ):
         return "US", {m_unambig_us.group("state")}, text
@@ -521,6 +549,17 @@ def _classify_single_part(part: str) -> tuple[str, set[str], str]:
         cc = m_fpre.group("cc")
         if cc in FOREIGN_ISO2_CODES and cc not in STATE_CODES_SET:
             return "Non-US", set(), ""
+
+    # 5a. "Bloomington-MN", "LosAltos_CA", "Newport Beach CA-700": a US state code glued to the city's end.
+    m_suffix = _CITY_STATE_SUFFIX_RE.match(text)
+    if m_suffix and m_suffix.group("state") in STATE_CODES_SET - _AMBIGUOUS_STATE_COUNTRY_CODES:
+        if not _find_foreign_city_in_text(m_suffix.group("city")):
+            return "US", {m_suffix.group("state")}, text
+
+    # 5b. "City ST, 12345" or "City ST 12345": a US state code next to a 5-digit ZIP.
+    m_zip = _STATE_ZIP_RE.search(text)
+    if m_zip and m_zip.group("state") in STATE_CODES_SET - _AMBIGUOUS_STATE_COUNTRY_CODES:
+        return "US", {m_zip.group("state")}, text
 
     # 6. Structured City, ST (comma before 2-letter code).
     comma_matches = list(_CITY_COMMA_STATE_RE.finditer(text))
@@ -604,6 +643,9 @@ def _classify_single_part(part: str) -> tuple[str, set[str], str]:
         and not (code == "WA" and dc_in_text and not re.search(r"\bwashington\s+state\b", text, re.I))
     ]
     if state_name_matches:
+        if set(state_name_matches) == {"GA"} and _find_foreign_city_in_text(text) == "GE":
+            # "Tbilisi, Georgia" names the country, not the US state.
+            return "Non-US", set(), ""
         if ("," in text or " or " in text.lower()) and _find_foreign_city_in_text(text):
             us_parts, us_states = _extract_us_subparts_from_mixed(text)
             if us_parts:
