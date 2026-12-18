@@ -1,7 +1,7 @@
 """Allowlisted public feed generation and validation."""
 from collections import Counter
 from copy import deepcopy
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from .registry import ATS
@@ -139,6 +139,31 @@ def validate_feed(feed):
     return True
 
 
+# A board counts as checked when it answered within this window. Workday boards are polled on
+# their own schedule, so a single run's results would leave them out of the count.
+BOARD_CHECK_WINDOW = timedelta(hours=24)
+
+
+def _board_counts(state, results, generated_at):
+    """Boards per ATS, and how many answered within BOARD_CHECK_WINDOW, across every tracked board."""
+    totals, oks = Counter(), Counter()
+    boards = state.get("boards") or {}
+    if not boards:
+        for r in results:
+            totals[r["ats"]] += 1
+            oks[r["ats"]] += bool(r["ok"])
+        return totals, oks
+    since = datetime.fromisoformat(generated_at.replace("Z", "+00:00")) - BOARD_CHECK_WINDOW
+    for info in boards.values():
+        ats = info.get("ats")
+        if ats not in ATS:
+            continue
+        totals[ats] += 1
+        seen = info.get("last_success_at")
+        oks[ats] += bool(seen and datetime.fromisoformat(seen.replace("Z", "+00:00")) >= since)
+    return totals, oks
+
+
 def build_feeds(state, results, *, generated_at, meta_counts=None):
     if meta_counts is not None:
         boards_ok, boards_total = meta_counts
@@ -148,10 +173,7 @@ def build_feeds(state, results, *, generated_at, meta_counts=None):
             "boards_total": dict(sorted(boards_total.items())),
         }
     else:
-        totals, oks = Counter(), Counter()
-        for r in results:
-            totals[r["ats"]] += 1
-            oks[r["ats"]] += bool(r["ok"])
+        totals, oks = _board_counts(state, results, generated_at)
         meta = {
             "generated_at": generated_at,
             "boards_ok": dict(sorted(oks.items())),

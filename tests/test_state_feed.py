@@ -293,3 +293,19 @@ def test_feed_optional_description_source_validation():
     bad_src = by_id[row_a["id"]] | {"description_source": "scraped"}
     with pytest.raises(ValueError, match="description_source"):
         validate_feed(main | {"postings": [bad_src]})
+
+
+def test_board_counts_include_boards_polled_by_other_runs():
+    from internharness.feed import build_feeds
+
+    now = "2026-12-18T19:00:00Z"
+    state = {"postings": {}, "boards": {
+        "greenhouse:a": {"ats": "greenhouse", "last_success_at": "2026-12-18T18:50:00Z"},
+        "workday:b": {"ats": "workday", "last_success_at": "2026-12-18T18:30:00Z"},
+        "workday:c": {"ats": "workday", "last_success_at": "2026-12-17T10:00:00Z"},
+        "workday:d": {"ats": "workday"},
+    }}
+    fast_only = [{"ats": "greenhouse", "board": "greenhouse:a", "ok": True}]
+    main, _ = build_feeds(state, fast_only, generated_at=now)
+    assert main["meta"]["boards_total"] == {"greenhouse": 1, "workday": 3}
+    assert main["meta"]["boards_ok"] == {"greenhouse": 1, "workday": 1}
