@@ -17,7 +17,7 @@ from .feed import build_feeds
 from .history import build_seed_history, load_seed_history
 from .poll import poll_boards
 from .registry import ATS, load_registry, select_boards
-from .state import apply_poll, extract_deep_cursors, load_state
+from .state import apply_poll, extract_active_posting_ids, extract_deep_cursors, extract_open_boards, load_state
 from .workday_details import MAX_DETAILS_PER_SHARD, build_poll_metrics, valid_workday_details
 
 POSTING_FIELDS = {
@@ -71,12 +71,17 @@ def run_poll(args) -> None:
         boards = [board for board in boards if board.key in requested]
         if missing := requested - {board.key for board in boards}:
             raise ValueError(f"boards outside the selection: {', '.join(sorted(missing))}")
-    deep_cursors = extract_deep_cursors(load_state(args.state)) if getattr(args, "state", None) else {}
+    state_data = load_state(args.state) if getattr(args, "state", None) else None
+    deep_cursors = extract_deep_cursors(state_data) if state_data is not None else {}
+    open_boards = extract_open_boards(state_data) if state_data is not None else set()
+    known_ids = extract_active_posting_ids(state_data) if state_data is not None else None
     started = time.monotonic()
+    poll_kwargs = {}
     if deep_cursors:
-        results = asyncio.run(poll_boards(boards, deep_cursors=deep_cursors))
-    else:
-        results = asyncio.run(poll_boards(boards))
+        poll_kwargs["deep_cursors"] = deep_cursors
+    if open_boards:
+        poll_kwargs["open_boards"] = open_boards
+    results = asyncio.run(poll_boards(boards, **poll_kwargs))
     elapsed = time.monotonic() - started
     write_json(args.out, {"schema_version": 1, "observed_at": now(), "results": results})
     for line in summarize(results):
@@ -91,6 +96,7 @@ def run_poll(args) -> None:
         elapsed_seconds=elapsed,
         shard=args.shard,
         total=args.of,
+        known_posting_ids=known_ids,
     )
     print(json.dumps(metrics, ensure_ascii=False, separators=(",", ":"), sort_keys=True))
     if args.board:
@@ -156,6 +162,18 @@ def valid_board_result(row) -> bool:
                 isinstance(row["deep_cursors"], dict)
                 and all(isinstance(k, str) and type(v) is int and v >= 0 for k, v in row["deep_cursors"].items())
             )
+        )
+        and (
+            "discovery_path" not in row
+            or row["discovery_path"] in {"sitemap", "list", "failed"}
+        )
+        and (
+            "sitemap_urls" not in row
+            or (type(row["sitemap_urls"]) is int and row["sitemap_urls"] >= 0)
+        )
+        and (
+            "sitemap_candidates" not in row
+            or (type(row["sitemap_candidates"]) is int and row["sitemap_candidates"] >= 0)
         )
         and type(row.get("requests")) is int and row["requests"] >= 0
         and isinstance(row.get("postings"), list)

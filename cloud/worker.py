@@ -15,7 +15,7 @@ from internharness.cli import now, summarize
 from internharness.enrich import extract_workday_detail_fields, parse_detail_response
 from internharness.poll import make_http_client, poll_boards
 from internharness.registry import load_registry, select_boards
-from internharness.state import extract_deep_cursors, extract_open_boards
+from internharness.state import extract_active_posting_ids, extract_deep_cursors, extract_open_boards
 from internharness.workday_details import (
     HostTokenBucket,
     MAX_BACKLOG_BYTES,
@@ -362,11 +362,13 @@ def handler(event, context):
         remote_state = fetch_state()
         cursors = extract_deep_cursors(remote_state)
         open_boards = extract_open_boards(remote_state)
+        known_ids = extract_active_posting_ids(remote_state)
     except Exception as error:
         LOG.warning("Could not load Workday cursors (%s). Polling with empty cursors.", type(error).__name__)
         remote_state = None
         cursors = {}
         open_boards = set()
+        known_ids = None
 
     def remaining_poll_seconds():
         return (context.get_remaining_time_in_millis() - WRITE_RESERVE_MS) / 1000
@@ -409,6 +411,7 @@ def handler(event, context):
         shard=shard,
         total=total,
         detail_stats=detail_stats,
+        known_posting_ids=known_ids,
     )
     print(json.dumps(metrics, ensure_ascii=False, separators=(",", ":"), sort_keys=True))
     summary = f"Shard {shard}/{total}: " + ", ".join(summarize(results))

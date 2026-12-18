@@ -457,6 +457,7 @@ def classify_failure_reason(error: str | None, statuses: list[int] | tuple[int, 
     if any(token in low for token in (
         "invalid json", "jobs array", "incomplete", "listing without", "pagination",
         "cursor", "unrecognized", "missing workday", "errorcode", "json-ld", "malformed", "empty",
+        "sitemap", "xml", "doctype", "entity", "urlset", "exceeded",
     )):
         return "parse"
     if 0 in statuses or any(token in low for token in ("error", "connect", "protocol", "ssl", "dns")):
@@ -491,6 +492,7 @@ def build_poll_metrics(
     shard: int | None = None,
     total: int | None = None,
     detail_stats: dict | None = None,
+    known_posting_ids: set[str] | None = None,
 ) -> dict:
     """Build one structured JSON-serializable summary dict for a shard or board poll run."""
     board_failures: Counter[str] = Counter()
@@ -498,6 +500,12 @@ def build_poll_metrics(
     hosts_map = board_hosts or {}
 
     boards_ok = 0
+    sitemap_ok = 0
+    fallback_list_ok = 0
+    discovery_failed = 0
+    sitemap_urls_seen = 0
+    sitemap_intern_candidates = 0
+    new_postings_queued = 0
     for row in results:
         statuses = row.get("statuses") or ()
         c429 = sum(1 for s in statuses if s == 429)
@@ -505,9 +513,35 @@ def build_poll_metrics(
             board_key = row.get("board", "")
             host = hosts_map.get(board_key) or _board_host_from_key(board_key)
             host_429[host.lower()] += c429
+        path = row.get("discovery_path")
+        is_workday = (
+            row.get("ats") == "workday"
+            or path in {"sitemap", "list", "failed"}
+            or str(row.get("board", "")).startswith("workday:")
+        )
         if row.get("ok"):
             boards_ok += 1
+            if path == "sitemap":
+                sitemap_ok += 1
+            elif path == "list":
+                fallback_list_ok += 1
+            if type(row.get("sitemap_urls")) is int and row["sitemap_urls"] >= 0:
+                sitemap_urls_seen += row["sitemap_urls"]
+            if type(row.get("sitemap_candidates")) is int and row["sitemap_candidates"] >= 0:
+                sitemap_intern_candidates += row["sitemap_candidates"]
+            if is_workday:
+                row_postings = row.get("postings") or ()
+                if known_posting_ids is not None:
+                    new_postings_queued += sum(
+                        1
+                        for posting in row_postings
+                        if isinstance(posting, dict) and posting.get("id") not in known_posting_ids
+                    )
+                elif path == "sitemap":
+                    new_postings_queued += len(row_postings)
         else:
+            if is_workday:
+                discovery_failed += 1
             reason = classify_failure_reason(row.get("error"), statuses)
             board_failures[reason] += 1
 
@@ -538,6 +572,14 @@ def build_poll_metrics(
         "boards_attempted": len(results),
         "boards_ok": boards_ok,
         "board_failures": dict(sorted(board_failures.items())),
+        "discovery_paths": {
+            "sitemap_ok": sitemap_ok,
+            "fallback_list_ok": fallback_list_ok,
+            "failed": discovery_failed,
+        },
+        "sitemap_urls_seen": sitemap_urls_seen,
+        "sitemap_intern_candidates": sitemap_intern_candidates,
+        "new_postings_queued": new_postings_queued,
         "details_attempted": details_attempted,
         "details_ok": details_ok,
         "details_sibling_filled": details_sibling_filled,
