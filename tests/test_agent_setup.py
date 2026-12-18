@@ -11,7 +11,7 @@ import tomlkit
 
 from internharness.agent.cli import main
 from internharness.agent import setup as adapter_setup
-from internharness.agent.setup import MANIFEST, setup
+from internharness.agent.setup import MANIFEST, SetupCollision, setup
 
 
 ADAPTERS = [
@@ -128,9 +128,12 @@ def test_adapter_collision_reports_diff_without_replacing_config(
     path = tmp_path / config
     before = _config(path, collision=True)
     executable = tmp_path / "venv/bin/ih"
-    with pytest.raises(ValueError, match="Setup collision") as error:
+    with pytest.raises(SetupCollision, match="Setup collision") as error:
         setup(tmp_path, client, executable)
-    diff = str(error.value)
+    summary = str(error.value)
+    assert config in summary and "Current SHA-256" in summary and "Proposed SHA-256" in summary
+    assert str(executable) not in summary
+    diff = error.value.diff()
     assert all(value in diff for value in ("---", "+++", config, str(executable)))
     assert "credential-canary" not in diff
     assert "unrelated-canary" not in diff
@@ -210,9 +213,10 @@ def test_setup_shared_instruction_collision_preserves_user_text(tmp_path):
     setup(workspace, "claude", tmp_path / "ih")
     path = workspace / "AGENTS.md"
     path.write_text("My own workspace instructions.\n")
-    with pytest.raises(ValueError, match="Setup collision in AGENTS.md") as error:
+    with pytest.raises(SetupCollision, match="Setup collision in AGENTS.md") as error:
         setup(workspace, "gemini", tmp_path / "ih")
-    assert "-My own workspace instructions." in str(error.value)
+    assert "My own workspace instructions." not in str(error.value)
+    assert "-My own workspace instructions." in error.value.diff()
     assert path.read_text() == "My own workspace instructions.\n"
     assert not (workspace / ".gemini").exists()
     assert stat.S_IMODE(workspace.stat().st_mode) == 0o700
@@ -388,19 +392,26 @@ def test_cli_setup_requires_root_for_unrelated_files_or_home(tmp_path, monkeypat
     assert not (tmp_path / ".internharness").exists()
 
 
-def test_cli_setup_prints_collision_diff_on_stderr(tmp_path, monkeypatch, capsys):
+def test_cli_setup_prints_collision_hashes_with_opt_in_diff(tmp_path, monkeypatch, capsys):
     path = tmp_path / ".mcp.json"
     original = _config(path, collision=True)
     monkeypatch.setattr("internharness.agent.cli._executable", lambda: tmp_path / "ih")
 
-    assert main(["--root", str(tmp_path), "setup", "--client", "claude"]) == 1
+    command = ["--root", str(tmp_path), "setup", "--client", "claude"]
+    assert main(command) == 1
     output = capsys.readouterr()
     label = ".mcp.json / internharness"
     assert output.out == ""
     assert f"Setup collision in {label}" in output.err
+    assert "Current SHA-256" in output.err and "Proposed SHA-256" in output.err
+    assert "---" not in output.err and "+++" not in output.err
+    assert "INVALID_INPUT" not in output.err
+    assert "credential-canary" not in output.err
+    assert path.read_bytes() == original
+    assert main([*command, "--show-diff"]) == 1
+    output = capsys.readouterr()
     assert f"--- {label} (current)" in output.err
     assert f"+++ {label} (proposed)" in output.err
-    assert "INVALID_INPUT" not in output.err
     assert "credential-canary" not in output.err
     assert path.read_bytes() == original
 

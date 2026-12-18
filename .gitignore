@@ -22,6 +22,25 @@ descriptions.jsonl.gz
 seed_history.json
 .tmp/
 
+# Private student workspace files
+profile.json
+stories.json
+plan.json
+profile.json.v*.backup
+stories.json.v*.backup
+plan.json.v*.backup
+.profile.json.*
+.stories.json.*
+.plan.json.*
+tracker.jsonl
+.private.lock
+.intake-rollback.json
+.intake-rollback.json.*
+sources/source-*.txt
+sources/.source-*.txt.*
+packets/*/draft.md
+packets/*/.draft.md.*
+
 # Private history inputs (keep the tracked board registries)
 history.csv
 *.csv

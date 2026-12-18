@@ -11,8 +11,11 @@ from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 
-from .local import canonical_root, open_absolute_directory, open_directory, read_regular, replace_regular, writer_lock
-from .store import DOCUMENTS, LOCK, TRACKER_FILE
+from .local import (
+    canonical_root, check_private_root, open_absolute_directory, open_directory, read_regular, replace_regular,
+    require_local_platform, writer_lock,
+)
+from .store import DOCUMENTS, INTAKE_JOURNAL, LOCK, TRACKER_FILE
 
 MANIFEST = ".ih-setup.json"
 SETUP_LOCK = ".ih-setup.lock"
@@ -150,6 +153,7 @@ def _verify_directory(path: Path, directory: int) -> None:
 def _write(root: Path, workspace: int, relative: Path, before: bytes | None,
            after: bytes, protected: tuple[Path, ...]) -> None:
     path = _check_target(root / relative, protected)
+    check_private_root(root)
     _verify_directory(root, workspace)
     with open_directory(workspace, relative.parts[:-1], create=True) as parent:
         if _read(parent, Path(relative.name)) != before:
@@ -178,18 +182,24 @@ def _read_manifest(raw: bytes | None) -> dict:
     return manifest
 
 
-def _conflict(label: str, actual: bytes, expected: bytes) -> ValueError:
-    diff = difflib.unified_diff(
-        actual.decode(errors="replace").splitlines(),
-        expected.decode().splitlines(),
-        fromfile=f"{label} (current)",
-        tofile=f"{label} (proposed)",
-        lineterm="",
-    )
-    lines = "\n".join(diff)
-    if not lines:
-        lines = f"- SHA-256 {_sha(actual)}\n+ SHA-256 {_sha(expected)}"
-    return ValueError(f"Setup collision in {label}. Review the proposed change.\n{lines}")
+class SetupCollision(ValueError):
+    def __init__(self, label: str, actual: bytes, expected: bytes, *, redacted: bytes | None = None):
+        self.label = label
+        self.current = actual if redacted is None else redacted
+        self.proposed = expected
+        super().__init__(
+            f"Setup collision in {label}. Inspect locally or rerun setup with --show-diff.\n"
+            f"Current SHA-256 {_sha(actual)}\nProposed SHA-256 {_sha(expected)}"
+        )
+
+    def diff(self):
+        return "\n".join(difflib.unified_diff(
+            self.current.decode(errors="replace").splitlines(),
+            self.proposed.decode().splitlines(),
+            fromfile=f"{self.label} (current)",
+            tofile=f"{self.label} (proposed)",
+            lineterm="",
+        ))
 
 
 def _server_hash(server: dict) -> str:
@@ -201,6 +211,11 @@ def _server_for_diff(server: object) -> bytes:
     if isinstance(server, dict):
         return _json_bytes({key: "<existing value>" for key in server})
     return _json_bytes("<existing value>")
+
+
+def _server_conflict(label, current, proposed):
+    raw = json.dumps(current, ensure_ascii=False, sort_keys=True, default=str).encode()
+    return SetupCollision(label, raw, _json_bytes(proposed), redacted=_server_for_diff(current))
 
 
 def _check_entry(section: dict, desired: dict, record: dict, label: str) -> bool:
@@ -221,14 +236,14 @@ def _check_entry(section: dict, desired: dict, record: dict, label: str) -> bool
             and _server_hash(managed) == record.get("server_sha256")
         ):
             return True
-    raise _conflict(f"{label} / {SERVER}", _server_for_diff(current), _json_bytes(desired))
+    raise _server_conflict(f"{label} / {SERVER}", current, desired)
 
 
 def _render_json(raw: bytes | None, desired: dict, record: dict, label: str) -> bytes:
     document = _json_object(raw, label) if raw is not None else {}
     section = document.setdefault("mcpServers", {})
     if not isinstance(section, dict):
-        raise _conflict(f"{label} / mcpServers", _server_for_diff(section), _json_bytes({SERVER: desired}))
+        raise _server_conflict(f"{label} / mcpServers", section, {SERVER: desired})
     if _check_entry(section, desired, record, label):
         section.setdefault(SERVER, {}).update(desired)
         return _json_bytes(document)
@@ -247,7 +262,7 @@ def _render_toml(raw: bytes | None, desired: dict, record: dict, label: str) -> 
     plain = document.unwrap()
     section = plain.get("mcp_servers", {})
     if not isinstance(section, dict):
-        raise _conflict(f"{label} / mcp_servers", _server_for_diff(section), _json_bytes({SERVER: desired}))
+        raise _server_conflict(f"{label} / mcp_servers", section, {SERVER: desired})
     if not _check_entry(section, desired, record, label):
         return raw
     if "mcp_servers" not in document:
@@ -290,7 +305,7 @@ def _configure(root: Path, workspace: int, client: Client, desired: dict,
         current = _read(workspace, path)
         previous_hash = records.get(relative, {}).get("sha256")
         if current is not None and current != expected and _sha(current) != previous_hash:
-            raise _conflict(relative, current, expected)
+            raise SetupCollision(relative, current, expected)
         if current != expected:
             changes.append((path, current, expected))
         records[relative] = {"sha256": _sha(expected)}
@@ -313,7 +328,8 @@ def _configure(root: Path, workspace: int, client: Client, desired: dict,
 
 
 def _check_clean_workspace(root: Path) -> None:
-    owned_files = {Path(name) for name in (*DOCUMENTS.values(), TRACKER_FILE, LOCK, MANIFEST, SETUP_LOCK)}
+    owned_files = {Path(name) for name in (*DOCUMENTS.values(), TRACKER_FILE, INTAKE_JOURNAL, LOCK, MANIFEST,
+                                         SETUP_LOCK)}
     owned_directories = {Path(name) for name in ("sources", "packets", "public-cache")}
     for adapter in CLIENTS.values():
         owned_files.update(Path(name) for name in (*_generated_files(adapter), adapter.config))
@@ -337,6 +353,7 @@ def _check_clean_workspace(root: Path) -> None:
 
 def setup(root: Path, client: str, executable: Path, *, require_clean: bool = False) -> str:
     """Install or refresh a workspace adapter and report its verification status."""
+    require_local_platform()
     adapter = CLIENTS.get(client)
     if adapter is None:
         raise ValueError(f"Unknown setup client {client}.")
@@ -348,6 +365,7 @@ def setup(root: Path, client: str, executable: Path, *, require_clean: bool = Fa
         raise ValueError("INVALID_INPUT: Choose a dedicated workspace directory for InternHarness setup with --root.")
     protected = tuple(location.resolve() for location in _user_locations(home))
     root = _check_target(root, protected)
+    check_private_root(root)
     if require_clean:
         _check_clean_workspace(root)
     generated = _generated_files(adapter)
@@ -362,6 +380,7 @@ def setup(root: Path, client: str, executable: Path, *, require_clean: bool = Fa
         _check_target(root / lock, protected)
         _verify_directory(root, workspace)
         with writer_lock(workspace, lock):
+            check_private_root(root)
             count = _configure(root, workspace, adapter, desired, generated, protected)
 
     status = f"Updated {count} workspace files." if count else "Workspace files already current."

@@ -26,7 +26,11 @@ def test_cli_grounding_from_empty_bank_through_edit_and_review(tmp_path, capsys)
     assert "## Confirmed resume bullets\n\nRelevant experience — ask the applicant" in path.read_text()
     assert run("plan", "--gap", "testing")["star_outlines"] == []
 
-    action = "I added 12 regression tests in May 2026."
+    unsupported = "I added 12 regression tests in May 2026."
+    assert "UNSUPPORTED_SKILL" in run("intake", "--source", unsupported, "--claim", unsupported,
+                                      "--skill", "python", code=1)
+    assert not list(tmp_path.glob("sources/*.txt"))
+    action = "I added 12 Python regression tests in May 2026."
     proposal = run("intake", "--source", action, "--action", action, "--claim", action, "--skill", "python")
     proposal_id = proposal["proposal"]["proposal_id"]
     assert run("match", "--limit", "1")["queue"][0]["score"] == 0
@@ -57,6 +61,20 @@ def test_cli_grounding_from_empty_bank_through_edit_and_review(tmp_path, capsys)
     document["stories"][0]["status"] = "revoked"
     (tmp_path / "stories.json").write_text(json.dumps(document))
     assert "UNCONFIRMED_CLAIM" in run("packet", POSTING_ID, "--claim-id", claim_id, code=1)
+
+
+def test_cli_intake_validates_before_persisting_sources(tmp_path, capsys):
+    assert main(["--root", str(tmp_path), "intake", "--source", "Student note", "--gpa", "101"]) == 1
+    assert "INVALID_INPUT" in capsys.readouterr().err
+    assert not (tmp_path / "sources").exists()
+    assert not (tmp_path / "profile.json").exists()
+
+
+def test_agent_cli_reports_platform_error_without_touching_files(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("internharness.agent.local.sys.platform", "win32")
+    assert main(["--root", str(tmp_path), "intake", "--family", "swe"]) == 1
+    assert "UNSUPPORTED_PLATFORM: The InternHarness agent requires macOS or Linux." in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_literal_claim_cannot_become_active_markdown():

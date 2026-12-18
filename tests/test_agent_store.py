@@ -9,6 +9,7 @@ import pytest
 
 from internharness.agent import local, store
 from internharness.agent.cli import main
+from internharness.agent.setup import setup
 from internharness.agent.store import Store, confirmed_stories, stories_digest
 
 
@@ -70,6 +71,22 @@ def test_private_store_does_not_follow_links(tmp_path):
         Store(alias).update("plan", {})
 
 
+@pytest.mark.parametrize("marker", ["git-directory", "git-file", "web", "sync"])
+def test_private_roots_require_a_dedicated_local_workspace(tmp_path, marker):
+    parent = tmp_path / {"web": "public_html", "sync": "OneDrive - College"}.get(marker, "checkout")
+    parent.mkdir()
+    if marker == "git-directory":
+        (parent / ".git").mkdir()
+    if marker == "git-file":
+        (parent / ".git").write_text("gitdir: /metadata/worktree\n")
+    root = parent / "student"
+    with pytest.raises(ValueError, match="dedicated private student folder"):
+        Store(root).update("profile", {})
+    with pytest.raises(ValueError, match="dedicated private student folder"):
+        setup(root, "claude", tmp_path / "ih")
+    assert not root.exists()
+
+
 def test_profile_updates_keep_existing_eligibility_gates(tmp_path):
     private = Store(tmp_path / "student")
     private.update("profile", {"eligibility": {"citizenship": "us_citizen"}})
@@ -86,6 +103,18 @@ def test_profile_updates_keep_existing_eligibility_gates(tmp_path):
         private.update("profile", {"weekly_hours": 5})
 
 
+def test_profile_location_patches_preserve_unspecified_keys_and_clear_nulls(tmp_path):
+    private = Store(tmp_path / "student")
+
+    def patch(location):
+        return private.update("profile", {"eligibility": {"location": location}})["eligibility"]["location"]
+
+    assert patch({"country": "US", "state": "NY"}) == {"country": "US", "state": "NY"}
+    assert patch({"city": "Brooklyn"}) == {"country": "US", "state": "NY", "city": "Brooklyn"}
+    assert patch({"state": None}) == {"country": "US", "city": "Brooklyn"}
+    assert patch(None) is None
+
+
 def test_tracker_deduplicates_and_recovers_an_incomplete_append(tmp_path):
     root = tmp_path / "student"
     private = Store(root)
@@ -97,6 +126,11 @@ def test_tracker_deduplicates_and_recovers_an_incomplete_append(tmp_path):
     first = ledger.read_bytes()
     assert mode(ledger) == 0o600
     assert private.append_event("track-1", "posting-1", "saved")["deduplicated"]
+    for posting_id, status, note in (
+        ("posting-1", "applied", None), ("posting-2", "saved", None), ("posting-1", "saved", "Changed note"),
+    ):
+        with pytest.raises(ValueError, match="EVENT_ID_CONFLICT"):
+            private.append_event("track-1", posting_id, status, note)
     assert ledger.read_bytes() == first
     with ledger.open("ab") as stream:
         stream.write(b'{"schema_version":1,"event_id":"track-2"')
@@ -166,7 +200,7 @@ def test_confirmation_and_packet_fingerprints_follow_story_edits(tmp_path):
     assert mode(private.root / locator) == 0o600
     proposal = private.propose(
         locator, "Class project", "Coursework", "Ran trials", "8 trials",
-        ["I ran 8 trials in May 2026."], ["experimentation"], "demonstrated",
+        ["I ran 8 trials in May 2026."], [], "demonstrated",
     )
     before = private.read("stories")
     assert proposal["status"] == "pending"
@@ -265,3 +299,46 @@ def test_propose_without_skill_ids_tags_skills_named_in_claims(tmp_path):
     story = store.read("stories")["stories"][-1]
     assert story["skill_ids"] == ["pandas", "tableau"]
     assert story["status"] == "pending" and story["confirmed_at"] is None
+
+
+def test_stories_validate_explicit_skills_and_refresh_edited_claims(tmp_path):
+    private = Store(tmp_path)
+    arguments = ("Class notes", "A project", "Context", "Action", None)
+    with pytest.raises(ValueError, match="UNSUPPORTED_SKILL"):
+        private.propose(*arguments, ["I have never used Python."], ["python"], "demonstrated")
+    proposal = private.propose(*arguments, ["I wrote a script in Python."], ["python"], "demonstrated")
+    confirmed = private.confirm(proposal["proposal_id"])
+    assert confirmed["skill_ids"] == ["python"]
+
+    document = private.read("stories")
+    document["stories"][0]["claims"][0]["text"] = "My teammate wrote the Python script."
+    (tmp_path / "stories.json").write_text(json.dumps(document))
+    assert confirmed_stories(private.read("stories"))[0]["skill_ids"] == []
+
+
+@pytest.mark.parametrize("interruption", [OSError, KeyboardInterrupt])
+def test_intake_restores_prior_files_if_second_document_write_is_interrupted(tmp_path, monkeypatch, interruption):
+    private = Store(tmp_path)
+    initial = private.update("profile", {"target_family": "swe"})
+    story = {
+        "source_locator": "student intake", "title": "Project", "context": "Class", "action": "Built report",
+        "result": None, "proposed_claims": ["I built a report in Tableau."], "skill_ids": ["tableau"],
+        "level": "demonstrated",
+    }
+    write_file = store._write_file
+
+    def interrupt(directory, name, raw, **kwargs):
+        if name == "stories.json":
+            raise interruption("interrupted between document writes")
+        write_file(directory, name, raw, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_write_file", interrupt)
+        with pytest.raises(interruption):
+            private.save_intake({"target_family": "data"}, source="Synthetic excerpt", story_args=story)
+    assert (tmp_path / store.INTAKE_JOURNAL).exists() is (interruption is KeyboardInterrupt)
+    documents = private.read_sections(["profile", "stories"])
+    assert documents["profile"] == initial
+    assert documents["stories"]["stories"] == []
+    assert not list((tmp_path / "sources").iterdir())
+    assert not (tmp_path / store.INTAKE_JOURNAL).exists()

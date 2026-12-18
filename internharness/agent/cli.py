@@ -11,7 +11,9 @@ from uuid import uuid4
 
 from ..tags import DEGREE_ORDER
 from .demand import FAMILIES
+from .eligibility import CLEARANCE_VALUES
 from .errors import error_message
+from .local import require_local_platform
 
 
 class ArgumentParser(argparse.ArgumentParser):
@@ -55,6 +57,7 @@ def _parser():
     commands.add_parser("mcp", help="Serve local public and private tools over stdio.")
     setup = commands.add_parser("setup", help="Install the workspace adapter and skills.")
     setup.add_argument("--client", choices=("claude", "codex", "gemini", "antigravity"), required=True)
+    setup.add_argument("--show-diff", action="store_true", help="Show the local file diff on a setup collision.")
     intake = commands.add_parser("intake", help="Save a profile and optionally propose exact story claims.")
     intake.add_argument("--family", choices=FAMILIES)
     intake.add_argument("--weekly-hours", type=int)
@@ -70,6 +73,7 @@ def _parser():
     intake.add_argument("--relocate", choices=("us", "state", "none", "unknown"))
     intake.add_argument("--language", action="append", default=None, help="Spoken language (repeat), or unknown.")
     intake.add_argument("--gpa", help="Numeric GPA, or unknown.")
+    intake.add_argument("--clearance", choices=(*CLEARANCE_VALUES, "unknown"), help="Active US security clearance.")
     sources = intake.add_mutually_exclusive_group()
     sources.add_argument("--source", help="Pasted excerpt. Use --source-stdin to keep it out of shell history.")
     sources.add_argument("--source-stdin", action="store_true", help="Read a pasted excerpt from stdin.")
@@ -105,8 +109,6 @@ def _parser():
 
 
 def _intake(store, args):
-    from .demand import ALL_SKILLS
-
     profile = store.read("profile")
     fields = {}
     if args.family:
@@ -116,7 +118,8 @@ def _intake(store, args):
             raise ValueError("INVALID_INPUT: Weekly hours must be between 0 and 168.")
         fields["weekly_hours"] = args.weekly_hours
     eligibility = {}
-    for key in ("citizenship", "needs_sponsorship", "class_year", "degree", "major", "graduation", "relocate", "gpa"):
+    for key in ("citizenship", "needs_sponsorship", "class_year", "degree", "major", "graduation",
+                "relocate", "gpa", "clearance"):
         value = getattr(args, key)
         if value is not None:
             if value == "unknown":
@@ -142,11 +145,7 @@ def _intake(store, args):
         if val is not None:
             loc_updates[loc_key] = None if val == "unknown" else val
     if loc_updates:
-        existing_loc = profile.get("eligibility", {}).get("location")
-        merged_loc = {**(existing_loc if isinstance(existing_loc, dict) else {}), **loc_updates}
-        eligibility["location"] = None if all(v is None for v in merged_loc.values()) else {
-            k: v for k, v in merged_loc.items() if v is not None
-        }
+        eligibility["location"] = loc_updates
     if args.language is not None:
         if args.language == ["unknown"]:
             eligibility["languages"] = None
@@ -159,38 +158,39 @@ def _intake(store, args):
     family = args.family or profile.get("target_family")
     if family is not None and (not isinstance(family, str) or family not in FAMILIES):
         raise ValueError("INVALID_INPUT: Choose a target family with ih intake --family.")
-    if not set(args.skill).issubset(ALL_SKILLS):
-        raise ValueError("INVALID_INPUT: Choose canonical skill IDs from the shared vocabulary.")
     locator = args.source_locator
     source = sys.stdin.read(1_000_001) if args.source_stdin else args.source
-    if source is not None:
-        if len(source.encode()) > 1_000_000:
-            raise ValueError("INVALID_INPUT: Source excerpt exceeds 1 MB.")
-        locator = store.save_source(source)
     if locator:
         fields["source_locators"] = [locator]
-    profile = store.update("profile", fields)
-    result = {"profile": profile}
+    story_args = None
     if args.claim:
-        result["proposal"] = store.propose(
-            locator or "applicant intake", args.title, args.context, args.action, args.result,
-            args.claim, args.skill, args.level,
-        )
+        story_args = {
+            "source_locator": locator or "applicant intake", "title": args.title, "context": args.context,
+            "action": args.action, "result": args.result, "proposed_claims": args.claim,
+            "skill_ids": args.skill, "level": args.level,
+        }
+    elif args.skill:
+        raise ValueError("INVALID_INPUT: Supply a claim when selecting story skills.")
+    profile, proposal = store.save_intake(fields, source=source, story_args=story_args)
+    result = {"profile": profile}
+    if proposal is not None:
+        result["proposal"] = proposal
         result["exact_proposed_claims"] = args.claim
     return result
 
 
 def _private_command(root, args):
-    from .matching import match
-    from .snapshot import active_snapshot
     from .store import Store, confirmed_stories
-    from .workflow import build_packet, make_plan, posting_snapshot, review
 
     store = Store(root)
     if args.command == "intake":
         return _intake(store, args)
     if args.command == "confirm":
         return store.confirm(args.proposal_id)
+    from .matching import match
+    from .snapshot import active_snapshot
+    from .workflow import build_packet, make_plan, posting_snapshot, review
+
     snapshot = active_snapshot(root)
     if args.command == "review":
         targets = {
@@ -219,15 +219,20 @@ def _private_command(root, args):
 def main(argv=None):
     args = _parser().parse_args(argv)
     try:
+        require_local_platform()
         root = _configured_root(args.root)
         if args.command == "setup":
-            from .setup import setup
+            from .setup import SetupCollision, setup
 
             executable = _executable()
             try:
                 print(setup(root or Path.cwd(), args.client, executable, require_clean=root is None))
             except ValueError as exc:
                 print(f"ih: {exc}", file=sys.stderr)
+                if args.show_diff and isinstance(exc, SetupCollision):
+                    diff = exc.diff()
+                    if diff:
+                        print(diff, file=sys.stderr)
                 return 1
             return 0
         root = root or Path.home() / ".internharness"

@@ -18,11 +18,13 @@ OPTIONAL_FIELDS = frozenset({
     "relocate",
     "languages",
     "gpa",
+    "clearance",
 })
 
 ALL_ELIGIBILITY_FIELDS = frozenset(GATES) | OPTIONAL_FIELDS
 CITIZENSHIP_VALUES = ("us_citizen", "us_permanent_resident", "non_us_citizen")
 RELOCATE_VALUES = ("us", "state", "none")
+CLEARANCE_VALUES = ("confidential", "secret", "top_secret")
 LOCATION_FIELDS = frozenset({"country", "state", "city"})
 GRADUATION_PATTERN = re.compile(r"^\d{4}-(?:0[1-9]|1[0-2])$")
 
@@ -69,4 +71,6 @@ def validate_eligibility(eligibility):
         gpa = eligibility["gpa"]
         if type(gpa) not in (int, float) or not (0.0 <= float(gpa) <= 100.0):
             raise ValueError("INVALID_INPUT: gpa must be a number between 0 and 100 or null.")
+    if eligibility.get("clearance") is not None and eligibility["clearance"] not in CLEARANCE_VALUES:
+        raise ValueError("INVALID_INPUT: clearance must be confidential, secret, top_secret, or null.")
     return eligibility
