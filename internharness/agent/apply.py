@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import calendar
 import re
 from hashlib import sha256
 from pathlib import Path
@@ -43,6 +42,11 @@ HARD_RULES = [
 MAX_SHEET_DRAFT_CHARS = 350
 MAX_SHEET_TOTAL_DRAFT_CHARS = 650
 MAX_FIELDS_COUNT = 500
+
+MONTH_NAMES = (
+    "", "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
 
 US_STATES = {
     "al": "Alabama", "ak": "Alaska", "az": "Arizona", "ar": "Arkansas", "ca": "California",
@@ -232,11 +236,11 @@ MAJOR_RE = re.compile(
     re.IGNORECASE,
 )
 GRAD_YEAR_RE = re.compile(
-    r"\b(?:(?:expected\s+|anticipated\s+)?graduation\s+year|class\s+year|year\s+of\s+graduation|end\s+year)\b",
+    r"\b(?:graduation(?:\s+date)?\s+year|class\s+year|year\s+of\s+graduation|end(?:\s+date)?\s+year)\b",
     re.IGNORECASE,
 )
 GRAD_MONTH_RE = re.compile(
-    r"\b(?:(?:expected\s+|anticipated\s+)?graduation\s+month|month\s+of\s+graduation|end\s+month)\b",
+    r"\b(?:graduation(?:\s+date)?\s+month|month\s+of\s+graduation|end(?:\s+date)?\s+month)\b",
     re.IGNORECASE,
 )
 GRAD_DATE_RE = re.compile(
@@ -244,6 +248,7 @@ GRAD_DATE_RE = re.compile(
     re.IGNORECASE,
 )
 GPA_RE = re.compile(r"\b(?:gpa|grade\s+point\s+average)\b", re.IGNORECASE)
+START_DATE_PART_RE = re.compile(r"\bstart\s+date\s+(?:month|year)\b", re.IGNORECASE)
 START_DATE_RE = re.compile(
     r"\b(?:start\s+date|available\s+to\s+start|earliest\s+start|when\s+can\s+you\s+start|"
     r"start\s+availability|availability\s+date)\b",
@@ -463,13 +468,6 @@ def _format_gpa(gpa: float) -> str:
     return f"{gpa:.2f}" if gpa <= 5.0 else f"{gpa:g}"
 
 
-def _format_month(month_num: int, options: list[str]) -> str:
-    name = calendar.month_name[month_num]
-    if not options:
-        return name
-    return name
-
-
 def _match_yes_no(want_yes: bool, options: list[str]) -> str | None:
     if not options:
         return "Yes" if want_yes else "No"
@@ -579,12 +577,8 @@ def _match_option(target: str, options: list[str], *, category: str = "generic")
         try:
             m_idx = int(target)
             if 1 <= m_idx <= 12:
-                candidates.extend([
-                    calendar.month_name[m_idx].casefold(),
-                    calendar.month_abbr[m_idx].casefold(),
-                    f"{m_idx:02d}",
-                    str(m_idx),
-                ])
+                name = MONTH_NAMES[m_idx].casefold()
+                candidates.extend([name, name[:3], f"{m_idx:02d}", str(m_idx)])
         except ValueError:
             pass
     elif category == "grad_date":
@@ -592,10 +586,9 @@ def _match_option(target: str, options: list[str], *, category: str = "generic")
         if m:
             yr, mo = m.group(1), int(m.group(2))
             if 1 <= mo <= 12:
-                mname = calendar.month_name[mo].casefold()
-                mabbr = calendar.month_abbr[mo].casefold()
+                mname = MONTH_NAMES[mo].casefold()
                 candidates.extend([
-                    f"{mname} {yr}", f"{mabbr} {yr}", f"{mo:02d}/{yr}", f"{mo}/{yr}", f"{yr}-{mo:02d}",
+                    f"{mname} {yr}", f"{mname[:3]} {yr}", f"{mo:02d}/{yr}", f"{mo}/{yr}", f"{yr}-{mo:02d}",
                 ])
     elif category == "how_heard":
         if tkey in HOW_HEARD_WEBSITE_SYNONYMS:
@@ -839,7 +832,7 @@ def _answer_field(field: dict, details: dict, drafts: list[dict[str, str]], comp
         if options:
             matched = _match_option(f"{month_num:02d}", options, category="month")
             return ok(matched) if matched is not None else nope("ask_student")
-        return ok(_format_month(month_num, options))
+        return ok(MONTH_NAMES[month_num])
 
     if GRAD_DATE_RE.search(label):
         grad = details.get("graduation")
@@ -854,6 +847,9 @@ def _answer_field(field: dict, details: dict, drafts: list[dict[str, str]], comp
         if not details.get("allow_gpa") or details.get("gpa") is None:
             return nope("ask_student")
         return ok(_format_gpa(details["gpa"]))
+
+    if START_DATE_PART_RE.search(label):
+        return nope("ask_student")
 
     if START_DATE_RE.search(label):
         val = details.get("start_availability")

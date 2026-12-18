@@ -549,6 +549,30 @@ def test_eeo_decline_offers_alternatives_only_for_declines(greenhouse_applicatio
         assert answers[field]["value"] not in answers[field]["alternatives"]
 
 
+@pytest.mark.parametrize("source", ["applicant", "eligibility"])
+def test_education_end_date_uses_graduation(greenhouse_application, source):
+    store, snap, _ = greenhouse_application
+    store.update("profile", {
+        "applicant": {"degree": "bachelors", "start_availability": "2026-06-01"},
+    })
+    store.update("profile", {source: {"graduation": "2027-05"}})
+    fields = [
+        {"id": "end_month", "label": "End date month", "kind": "combobox"},
+        {"id": "end_year", "label": "End date year", "kind": "combobox"},
+        {"id": "grad_date", "label": "Graduation date", "kind": "month"},
+        {"id": "grad_month", "label": "Expected graduation month", "kind": "select", "options": ["April", "May"]},
+        {"id": "grad_year", "label": "Expected graduation year", "kind": "text"},
+        {"id": "start_month", "label": "Start date month", "kind": "combobox"},
+        {"id": "start_year", "label": "Start date year", "kind": "combobox"},
+    ]
+    answers = _by_id(prepare_apply(store, snap, POSTING_ID, fields=fields))
+    assert {key: answer["value"] for key, answer in answers.items()} == {
+        "end_month": "May", "end_year": "2027", "grad_date": "2027-05",
+        "grad_month": "May", "grad_year": "2027", "start_month": None, "start_year": None,
+    }
+    assert answers["start_month"]["reason"] == answers["start_year"]["reason"] == "ask_student"
+
+
 # ---------------------------------------------------------------------------
 # 5. CLI `ih apply prepare` and MCP stdio round-trip
 # ---------------------------------------------------------------------------
