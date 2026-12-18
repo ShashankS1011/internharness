@@ -10,6 +10,8 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue?style=flat-square)
 ![MIT license](https://img.shields.io/github/license/arnoldokoye/internharness?style=flat-square)
 
+<img src="docs/site.png" alt="The InternHarness site: a search box and the US tech internships posted today, newest first" width="800">
+
 </div>
 
 ---
@@ -20,7 +22,7 @@ I'm Arnold Okoye, a data sciences student at Penn State. I built InternHarness b
 
 | | **Browse the feed** | **Use it with your AI** |
 |---|---|---|
-| **What you get** | Every internship we find, with filters for who can apply | A ranked shortlist made for you, a plan for what to build next, and drafts for your applications |
+| **What you get** | Every US tech internship we find, newest first, with filters for who can apply | A ranked shortlist made for you, a plan for what to build next, and drafts for your applications |
 | **What you need** | A web browser | A Mac or Linux computer (Windows works through WSL), Python 3.11+, and Claude Code, Codex or Gemini (through Antigravity) |
 | **Setup** | None. [Open the site](https://arnoldokoye.github.io/internharness/) | About 10 minutes. [Start here](#use-it-with-your-ai) |
 | **Cost** | Free | Free. It runs on the AI plan you already have |
@@ -28,7 +30,7 @@ I'm Arnold Okoye, a data sciences student at Penn State. I built InternHarness b
 ## What makes it different
 
 - **Straight from the source.** Listings come from the companies' own job boards (Greenhouse, Lever, Ashby, SmartRecruiters, Workable and Workday), so you see a posting soon after the company puts it up.
-- **Filtered by who can apply.** Citizenship, visa sponsorship, graduation year, degree level, major, location and more. Every tag links to the exact sentence in the posting, so you can check it yourself.
+- **Filtered by who can apply.** Citizenship, visa sponsorship, OPT/CPT, export-control (US persons only) rules, graduation year, degree level, major, location and more. Every tag links to the exact sentence in the posting, so you can check it yourself.
 - **Ranked for you, with reasons.** Your AI shows the roles that fit your skills and explains why, with quotes from the posting.
 - **Your information stays yours.** Your profile and stories live in a folder on your computer. They go to the AI you choose and never to me or to InternHarness.
 - **It never applies for you.** It drafts and you decide. You click Submit yourself.
