@@ -948,3 +948,35 @@ describe("onboarding preferences, persistence, quick toggles, and freshness age"
     assert.equal(CATEGORIES.length, 7);
   });
 });
+
+describe("export-control and OPT/CPT visa tags", () => {
+  const usPerson = { v: "us_person", src: "rules", ev: "Must be a U.S. Person due to export controls." };
+  const exportCheck = { v: "export_check", src: "rules", ev: "Must be a U.S. person or eligible for an export license." };
+  const optCpt = { v: "opt_cpt", src: "rules", ev: "We welcome applicants eligible under CPT or OPT." };
+  const rows = preparePostings([
+    makeRow({ id: "us-person", tag_status: "rules", tags: { citizenship: usPerson } }),
+    makeRow({ id: "export", tag_status: "rules", tags: { citizenship: exportCheck } }),
+    makeRow({ id: "opt", tag_status: "rules", tags: { sponsorship: optCpt } }),
+  ]);
+  const find = (id) => rows.find((row) => row.id === id);
+
+  it("labels each value with its quote", () => {
+    assert.equal(extractTagChips(find("us-person").raw)[0].label, "US citizens & green card holders only");
+    assert.equal(extractTagChips(find("export").raw)[0].tone, "warn");
+    assert.equal(extractTagChips(find("opt").raw)[0].label, "OPT/CPT accepted");
+  });
+
+  it("excludes US-person roles only for students on a visa", () => {
+    const board = splitBoardPostings(rows, {}, "", { visa: "sponsorship" });
+    assert.deepEqual(board.excluded.map(({ posting }) => posting.id), ["us-person"]);
+    assert.equal(board.excluded[0].eligibility.quote, usPerson.ev);
+    const resident = splitBoardPostings(rows, {}, "", { visa: "citizen-permanent" });
+    assert.equal(resident.excluded.length, 0);
+  });
+
+  it("tells OPT/CPT students yes and sponsorship seekers to check", () => {
+    assert.equal(getPostingEligibility(find("opt"), { visa: "opt-cpt" }).tone, "ok");
+    assert.equal(getPostingEligibility(find("opt"), { visa: "sponsorship" }).label, "OPT/CPT only: sponsorship not stated");
+    assert.equal(getPostingEligibility(find("export"), { visa: "opt-cpt" }).tone, "warn");
+  });
+});

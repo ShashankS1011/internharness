@@ -32,7 +32,7 @@ from .poll import (
 )
 from .registry import Board, load_registry, shard_index
 from .state import close_posting, close_stale_postings, listing_hash
-from .tags import MAX_DESCRIPTION_CHARS, html_to_text, model_tagger, tag_posting
+from .tags import MAX_DESCRIPTION_CHARS, TAGS_VERSION, html_to_text, model_tagger, tag_posting
 from .workday_details import (
     MAX_BACKLOG_BYTES,
     MAX_BACKLOG_ENTRIES,
@@ -43,6 +43,8 @@ from .workday_details import (
 )
 
 DETAIL_BUDGET_PER_HOST = 150
+# Re-tagging takes about 30 ms per description, so this adds about 90 seconds to a run.
+RETAG_BUDGET = 3000
 DETAIL_CLOSURE_RECHECK_HOURS = 6
 MAX_WORKDAY_DETAIL_ATTEMPTS = 5
 CACHE_RETENTION_DAYS = 90
@@ -409,6 +411,7 @@ def _apply_tags_to_record(rec: dict, text: str, *, sha: str, lhash: str, timesta
     if rec.get("tag_status") != "reviewed":
         rec["tags"] = tag_posting(rec["posting"].get("title", ""), text)
         rec["tag_status"] = "rules"
+        rec["tags_version"] = TAGS_VERSION
     rec["enriched_at"] = timestamp
     rec["enriched_listing_hash"] = lhash
     rec["description_sha256"] = sha
@@ -790,6 +793,8 @@ async def enrich_state(
     sibling_filled = _fill_workday_siblings(postings_state, out_cache, observed_at=now_ts)
     now_dt = _parse_ts(now_ts)
     tagged_from_cache = 0
+    retagged = 0
+    stale_tags: list[tuple[str, str]] = []
     batch_work: dict[str, list[tuple[str, str, bool]]] = defaultdict(list)
     detail_work: list[tuple[str, str, bool, bool]] = []
 
@@ -815,6 +820,12 @@ async def enrich_state(
                 rec, cached["text"], sha=cached["sha256"], lhash=lhash, timestamp=now_ts
             )
             tagged_from_cache += 1
+        elif (
+            not needs_desc
+            and rec.get("tag_status") == "rules"
+            and rec.get("tags_version") != TAGS_VERSION
+        ):
+            stale_tags.append((rec["first_seen_at"], pid))
 
         needs_provisional = (
             posting["ats"] == "workday"
@@ -833,6 +844,16 @@ async def enrich_state(
             prio_ts = rec["first_seen_at"] if (needs_desc or needs_provisional) else (rec.get("detail_checked_at") or rec["last_seen_at"])
             prio_rank = 0 if needs_provisional else 1
             detail_work.append(((prio_rank, prio_ts), pid, needs_desc or needs_provisional, is_unseen_incomplete))
+
+    # Re-tag stored descriptions that older rules tagged, newest postings first.
+    stale_tags.sort(reverse=True)
+    for _, pid in stale_tags[:RETAG_BUDGET]:
+        rec = postings_state[pid]
+        cached = out_cache[pid]
+        _apply_tags_to_record(
+            rec, cached["text"], sha=cached["sha256"], lhash=rec["listing_hash"], timestamp=now_ts
+        )
+        retagged += 1
 
     # Build ordered request plan respecting DETAIL_BUDGET_PER_HOST and optional max_requests.
     host_used: dict[str, int] = defaultdict(int)
@@ -879,6 +900,7 @@ async def enrich_state(
         "fetched": fetched_from_workday,
         "sibling_filled": sibling_filled,
         "tagged_from_cache": tagged_from_cache,
+        "retagged": retagged,
         "tagged": fetched_from_workday + sibling_filled,
         "closed_by_detail": 0,
         "closed_stale": len(closed_stale),

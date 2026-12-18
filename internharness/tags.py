@@ -9,12 +9,14 @@ from html.parser import HTMLParser
 
 MAX_DESCRIPTION_CHARS = 20_000
 MAX_EV_CHARS = 140
+# Bump when the rules change, so enrich re-tags stored descriptions.
+TAGS_VERSION = 2
 
 TAG_KEYS = ("citizenship", "sponsorship", "class_years", "degree", "term", "work_mode")
 TAG_SOURCES = frozenset({"rules", "model", "reviewed"})
 TAG_STATUSES = frozenset({"pending", "rules", "model", "reviewed"})
-CITIZENSHIP_VALUES = frozenset({"required", "not_required", "unknown"})
-SPONSORSHIP_VALUES = frozenset({"offered", "not_offered", "unknown"})
+CITIZENSHIP_VALUES = frozenset({"required", "us_person", "export_check", "not_required", "unknown"})
+SPONSORSHIP_VALUES = frozenset({"offered", "not_offered", "opt_cpt", "unknown"})
 DEGREE_ORDER = ("bachelors", "masters", "phd")
 DEGREE_VALUES = frozenset(DEGREE_ORDER)
 WORK_MODE_VALUES = frozenset({"remote", "hybrid", "onsite", "unknown"})
@@ -320,7 +322,7 @@ _NON_SECURITY_CLEARANCE_RE = re.compile(
 _CLEARANCE_REQUIRED_RES = [
     re.compile(
         r"\bactive\s+(?:(?:U\.?S\.?|United\s+States|DoD|federal|government|national)\s+)?"
-        r"(?:(?:Top\s+)?Secret|TS\s*/\s*SCI|security)\s+clearance\b|\bactive\s+TS\s*/\s*SCI\b",
+        r"(?:(?:Top\s+)?Secret(?:\s+security)?|TS\s*/\s*SCI|security)\s+clearance\b|\bactive\s+TS\s*/\s*SCI\b",
         re.I,
     ),
     re.compile(
@@ -392,7 +394,7 @@ _SPONSORSHIP_NOT_OFFERED_RES = [
         r"(?:(?:a|an|any)\s+)?(?:(?:work|employment|immigration|U\.?S\.?|non[- ]?immigrant)\s+){0,2}"
         r"(?:visas?|immigration|work\s+authori[sz]ation)\b|"
         r"provide\s+(?:[\w-]+\s+){0,3}sponsorship\b|"
-        r"offer\s+(?:[\w-]+\s+){0,3}sponsorship\b|"
+        r"offer\s+(?:[\w-]+\s+){0,5}sponsorship\b|"
         r"support\s+(?:[\w-]+\s+){0,3}sponsorship\b|"
         r"take\s+over\s+sponsorship\b|"
         r"consider\s+(?:candidates|applicants)\s+who\s+(?:may\s+|will\s+)?(?:require|need)\s+"
@@ -435,6 +437,79 @@ _SPONSORSHIP_NOT_OFFERED_RES = [
     ),
 ]
 
+_SPONSORSHIP_NOT_OFFERED_RES += [
+    # "Sponsorship: Not Available" written as a field
+    re.compile(
+        r"\b(?:visa\s+|immigration\s+)?sponsorship\s*[:\u2013-]\s*(?:not\s+(?:available|offered|provided)|unavailable|none)\b",
+        re.I,
+    ),
+    re.compile(r"^\W*no\s+(?:visa\s+)?sponsorship\W*$", re.I),
+    # "Individuals who now or in the future require visa sponsorship are not eligible"
+    re.compile(
+        r"\b(?:individuals|candidates|applicants|students|those|persons)\s+(?:who\s+)?"
+        r"(?:will\s+|may\s+|currently\s+)?(?:now\s+or\s+in\s+the\s+future\s+)?(?:need|require|needing|requiring)\s+"
+        r"(?:[\w-]+\s+){0,4}sponsorship\b[\w\s,()/-]{0,60}?\b(?:are|is|will\s+be)\s+not\s+(?:be\s+)?eligible\b",
+        re.I,
+    ),
+    # "not considering applicants who require any form of immigration sponsorship"
+    re.compile(
+        r"\bnot\s+(?:currently\s+|presently\s+)?(?:hiring|considering|accepting(?:\s+applications\s+from)?)\s+"
+        r"(?:candidates|applicants|individuals|students)\b[\w\s/,-]{0,60}?\bwho\s+"
+        r"(?:will\s+|may\s+|currently\s+)?(?:now\s+or\s+in\s+the\s+future\s+)?(?:need|require)[\w\s,-]{0,60}sponsorship\b",
+        re.I,
+    ),
+    re.compile(
+        r"\bunable\s+to\s+(?:provide|offer)\s+(?:internships?|positions?|employment)\s+to\s+"
+        r"(?:students|candidates|applicants|individuals)\s+(?:who|that)\s+(?:require|need)[\w\s-]{0,30}sponsorship\b",
+        re.I,
+    ),
+    re.compile(
+        r"\bno\s+relocation(?:\s+assistance)?\s+(?:or|and|nor)\s+(?:visa\s+)?sponsorship\s+(?:is|will\s+be)\s+"
+        r"(?:provided|offered|available)\b",
+        re.I,
+    ),
+    # "Future sponsorship for work authorization unavailable"
+    re.compile(
+        r"\bsponsorship\s+for\s+(?:U\.?S\.?\s+)?(?:work|employment)\s+authori[sz]ation\s+(?:is\s+)?"
+        r"(?:not\s+available|unavailable)\b",
+        re.I,
+    ),
+    re.compile(r"\bnot\s+a\s+position\s+for\s+which\s+(?:[\w-]+\s+)?sponsorship\b", re.I),
+    re.compile(
+        r"\b(?:will\s+not|won['\u2019]t|cannot|can\s?not|do\s+not|does\s+not|doesn['\u2019]t|don['\u2019]t|"
+        r"unable\s+to|not\s+able\s+to|is\s+not|are\s+not)\s+(?:currently\s+|presently\s+)?sponsor(?:ing)?\s+"
+        r"(?:a\s+new\s+applicant\s+for\s+employment\s+authori[sz]ation|for\s+work\s+authori[sz]ation|"
+        r"(?:current\s+or\s+future\s+)?work\s+authori[sz]ation|or\s+obtain\s+export\s+licenses)\b",
+        re.I,
+    ),
+    re.compile(r"\bunable\s+to\s+accommodate\s+(?:temporary\s+)?(?:student\s+)?work\s+authori[sz]ations?\b", re.I),
+    re.compile(
+        r"\b(?:immigration|visa)\s+sponsorship\s*\([^;]{0,140}?\)\s*(?:is\s+)?not\s+(?:currently\s+)?"
+        r"(?:available|offered|provided)\b",
+        re.I,
+    ),
+    re.compile(r"\b(?:does|do|will)\s+not\s+sponsor(?:\s*/\s*support)?\s+H-?1B\s+petitions\b", re.I),
+    re.compile(
+        r"\bwill\s+not\s+consider\s+this\s+(?:[\w-]+\s+){0,2}position\s+for\s+(?:immigration|visa)\s+sponsorship\b",
+        re.I,
+    ),
+    re.compile(
+        r"\bauthori[sz]ed\s+to\s+work\s+(?:for\s+any\s+employer\s+)?in\s+the\s+(?:U\.?S\.?|United\s+States)\s+"
+        r"now\s+and\s+in\s+the\s+future\b",
+        re.I,
+    ),
+    re.compile(r"\bwithout\s+needing\s+(?:us|the\s+company)\s+to\s+sponsor\b", re.I),
+    re.compile(
+        r"\bwithout\s+the\s+need\s+for\s+current\s+or\s+future\s+[\w\s]{0,40}?sponsorship\b",
+        re.I,
+    ),
+    re.compile(r"\bwill\s+not\s+be\s+providing\s+(?:OPT|CPT|visa)\s+support\b", re.I),
+    re.compile(
+        r"\bwithout\s+(?:current,?\s+or\s+future,?\s+)?need\s+(?:of|for)\s+(?:visa\s+)?sponsorship\b",
+        re.I,
+    ),
+]
+
 _SPONSORSHIP_OFFERED_RES = [
     re.compile(
         r"\b(?:visa|employment|work|immigration)\s+sponsorship\s+(?:is|will\s+be)\s+"
@@ -446,6 +521,33 @@ _SPONSORSHIP_OFFERED_RES = [
         r"(?:[\w-]+\s+){0,2}(?:visa|employment|work|immigration)\s+sponsorship\b",
         re.I,
     ),
+]
+
+_SPONSORSHIP_OFFERED_RES += [
+    re.compile(
+        r"\b(?:we|the\s+company)(?:\s+|['’])(?:do|will|can|also|(?:are|re)\s+(?:happy|able|glad)\s+to)\s+(?:also\s+)?sponsor\s+"
+        r"(?:and\s+take\s+over\s+sponsorship\s+of\s+)?(?:(?:U\.?S\.?|work|employment)\s+)?"
+        r"(?:visas?|international\s+candidates)\b",
+        re.I,
+    ),
+    re.compile(r"\bwe\s+sponsor\s+(?:U\.?S\.?\s+)?(?:work\s+)?visas\b", re.I),
+    re.compile(r"\bsponsor\s+visa['\u2019]?s\s+if\s+needed\b", re.I),
+    re.compile(r"\bsponsorship\s+is\s+available\s+for\s+this\s+(?:position|role)\b", re.I),
+    re.compile(r"\bH-?1B\s+sponsorship\s+(?:is\s+)?available\b", re.I),
+    re.compile(r"\b(?:offer|provide)\s+(?:CPT,?\s+)?(?:OPT,?\s+)?(?:and\s+)?H-?1B\s+sponsorship\b", re.I),
+    re.compile(r"\bcandidates\s+requiring\s+visa\s+sponsorship\s+are\s+welcome\s+to\s+apply\b", re.I),
+    re.compile(r"\bvisa\s+sponsorship\s+for\s+(?:eligible|qualified)\s+candidates\b", re.I),
+    re.compile(r"\bU\.?S\.?\s+visa\s+sponsorship\s*:\s*if\s+you\s+are\s+exceptional,\s+we\s+will\s+sponsor\b", re.I),
+]
+
+# OPT/CPT accepted, with no word on longer-term sponsorship.
+_SPONSORSHIP_OPT_CPT_RES = [
+    re.compile(r"\bwelcome\s+applicants\s+eligible\s+under\s+(?:CPT|OPT)(?:\s+or\s+(?:CPT|OPT))?\b", re.I),
+    re.compile(r"\b(?:OPT\s*/\s*CPT|CPT\s*/\s*OPT)\s+candidates\s+(?:are\s+)?welcome\b", re.I),
+    re.compile(r"\b(?:we\s+)?(?:accept|welcome)\s+students\s+eligible\s+for\s+(?:CPT|OPT)\b", re.I),
+    re.compile(r"\bF-?1\s+students\s+are\s+eligible\s+if\s+they\s+are\s+using\s+(?:Curricular\s+Practical\s+Training|CPT|OPT)\b", re.I),
+    re.compile(r"\b(?:and|we)\s+support\s+(?:CPT|OPT)\b", re.I),
+    re.compile(r"\bability\s+to\s+use\s+OPT\b", re.I),
 ]
 
 _NEGATIVE_PREFIX_RE = re.compile(r"\b(?:not|no|never|unable|cannot|can't|won't|don't|doesn't)\s*$", re.I)
@@ -687,6 +789,55 @@ def _match_clearance_required(seg: str, section: str):
     return None
 
 
+_US = r"(?:U\.?S\.?|United\s+States)"
+_Q = r"[\"“”']?"
+
+# Export-control rules that limit a role to US persons: citizens, green card holders,
+# refugees and asylees. F-1 and H-1B holders are not US persons.
+_US_PERSON_RES = [
+    re.compile(
+        rf"\b(?:must|required\s+to|need\s+to|have\s+to)\s+(?:either\s+)?(?:be|qualify\s+as)\s+(?:an?\s+)?{_Q}{_US}\s+persons?\b",
+        re.I,
+    ),
+    re.compile(rf"\b{_Q}{_US}\s+persons?{_Q}(?:\s+status)?\s+(?:is\s+)?required\b", re.I),
+    re.compile(rf"\brequires?\s+(?:an?\s+)?{_Q}{_US}\s+persons?{_Q}(?:\s+status)?", re.I),
+    re.compile(rf"\bonly\s+(?:hire\s+)?{_Q}{_US}\s+persons{_Q}", re.I),
+    re.compile(rf"\bonly\s+{_US}\s+persons\s+will\s+be\s+considered\b", re.I),
+    re.compile(rf"\b{_Q}{_US}\s+persons?{_Q}\s+(?:status\s+)?(?:is\s+)?required\b", re.I),
+    re.compile(
+        rf"\bmust\s+(?:either\s+)?be\s+(?:an?\s+)?(?:{_US}\s+)?citizens?(?:\s+or\s+nationals?)?\s*(?:,|or)\s*(?:an?\s+)?"
+        rf"(?:{_US}\s+)?(?:lawful\s+|legal\s+)?(?:{_US}\s+)?(?:permanent\s+resident|green\s+card)",
+        re.I,
+    ),
+    re.compile(rf"\b{_US}\s+Citizenship\s+or\s+(?:Green\s+Card|Permanent\s+Resident)\b", re.I),
+    re.compile(rf"\bproof\s+of\s+{_US}\s+Person\s+Status\b", re.I),
+    re.compile(r"\bcitizen\s+or\s+green\s+card\s+holder\b", re.I),
+]
+
+# Another way in (an export license or other authorization), or a hedge ("may need to be").
+_US_PERSON_ALTERNATIVE_RE = re.compile(
+    r"\bor\b[^.;]{0,80}?(?:export\s+licen[cs]|deemed\s+export|eligible\s+to\s+obtain\s+the\s+required\s+authori[sz]ation|"
+    r"approved\s+for\s+an\s+export|eligible\s+for\s+(?:an?\s+)?(?:export\s+)?licen[cs]|\w+\s+student\s+with\s+work\s+authori[sz]ation)|"
+    r"\b(?:may|might)\s+(?:need|have|be\s+required)\s+to\b|\bmay\s+be\s+contingent\b|"
+    r"\b(?:where|if|when)\s+(?:the|this|a)\s+(?:position|role)\s+requires\b|\bif\s+(?:the|this)\s+(?:position|role)\s+is\s+so\s+designated\b",
+    re.I,
+)
+
+
+def _match_us_person(seg: str, section: str):
+    """Return ("us_person" | "export_check", match) for an export-control US-person rule.
+
+    Every pattern says must, required or only, so a "Nice to have" heading above it does not apply.
+    """
+    for pat in _US_PERSON_RES:
+        m = pat.search(seg)
+        if m and not _has_preceding_negation(seg, m.start()):
+            if _US_PERSON_ALTERNATIVE_RE.search(seg):
+                return "export_check", m
+            return "us_person", m
+    return None
+
+
 def _tag_citizenship(title: str, text: str) -> dict | None:
     hits: list[tuple[str, str]] = []
     sources = (
@@ -698,6 +849,13 @@ def _tag_citizenship(title: str, text: str) -> dict | None:
             continue
         for section, seg_off, seg in segments:
             if _EEO_RE.search(seg):
+                continue
+            us_person = None if _HEDGED_SCOPE_RE.search(seg) else _match_us_person(seg, section)
+            if us_person:
+                val, m_up = us_person
+                ev = _extract_verbatim_quote(source, seg_off + m_up.start(), seg_off + m_up.end())
+                if ev:
+                    hits.append((val, ev))
                 continue
             if _CITIZEN_OR_PR_RE.search(seg):
                 continue
@@ -733,14 +891,28 @@ def _tag_citizenship(title: str, text: str) -> dict | None:
                 if ev:
                     hits.append(("required", ev))
     values = {v for v, _ in hits}
-    if len(values) != 1:
+    if "not_required" in values and len(values) > 1:
         return None
-    val, ev = hits[0]
-    return {"v": val, "src": "rules", "ev": ev}
+    # Strictest rule wins: citizens only > US persons only > export-control review.
+    for val in ("required", "us_person", "export_check", "not_required"):
+        if val in values:
+            ev = next(e for v, e in hits if v == val)
+            return {"v": val, "src": "rules", "ev": ev}
+    return None
+
+
+_SPONSORSHIP_FIELD_NO_RE = re.compile(
+    r"^[ \t]*(?:visa\s+)?sponsorship[ \t]*:?[ \t]*\n[ \t]*(?:no|not\s+available|none)[ \t]*$",
+    re.I | re.M,
+)
 
 
 def _tag_sponsorship(title: str, text: str) -> dict | None:
     hits: list[tuple[str, str]] = []
+    if text:
+        m_field = _SPONSORSHIP_FIELD_NO_RE.search(text)
+        if m_field:
+            hits.append(("not_offered", m_field.group(0).strip()))
     for source in (title, text):
         if not source:
             continue
@@ -770,11 +942,22 @@ def _tag_sponsorship(title: str, text: str) -> dict | None:
                     if ev:
                         hits.append(("offered", ev))
                     break
+            for pat in _SPONSORSHIP_OPT_CPT_RES:
+                m = pat.search(seg)
+                if m:
+                    ev = _extract_verbatim_quote(source, seg_off + m.start(), seg_off + m.end())
+                    if ev:
+                        hits.append(("opt_cpt", ev))
+                    break
     values = {v for v, _ in hits}
-    if len(values) != 1:
+    if {"offered", "not_offered"} <= values:
         return None
-    val, ev = hits[0]
-    return {"v": val, "src": "rules", "ev": ev}
+    # OPT/CPT acceptance is the weakest statement: an explicit yes or no on sponsorship wins.
+    for val in ("not_offered", "offered", "opt_cpt"):
+        if val in values:
+            ev = next(e for v, e in hits if v == val)
+            return {"v": val, "src": "rules", "ev": ev}
+    return None
 
 
 def _tag_class_years(title: str, text: str) -> dict | None:

@@ -32,10 +32,11 @@ def test_citizenship_ignores_eeo_export_boilerplate_and_permanent_resident():
     )
     assert "citizenship" not in tag_posting("Software Intern", eeo)
 
+    # Citizens or green card holders: a US-person rule, never "citizen required".
     pr_text = "Must be a U.S. citizen or lawful permanent resident (green card holder)."
-    assert "citizenship" not in tag_posting("Hardware Intern", pr_text)
+    assert tag_posting("Hardware Intern", pr_text)["citizenship"]["v"] == "us_person"
     lpr_text = "Must be a U.S. citizen or Legal Permanent Resident at the time of application."
-    assert "citizenship" not in tag_posting("Nuclear Intern", lpr_text)
+    assert tag_posting("Nuclear Intern", lpr_text)["citizenship"]["v"] == "us_person"
 
     req_text = "Qualifications:\nUS citizenship required.\nAbility to obtain a clearance."
     tags = tag_posting("Aerospace Intern", req_text)
@@ -193,3 +194,74 @@ def test_hedged_and_narrow_sponsorship_and_preferred_citizenship_stay_untagged()
     preferred_cit = "Preferred Qualifications:\nU.S. citizenship required.\n"
     tags = tag_posting("Software Engineering Intern", preferred_cit)
     assert tags.get("citizenship", {}).get("v") != "required"
+
+
+@pytest.mark.parametrize(
+    "text, key, value",
+    [
+        ("Degree Level: Bachelor's\nSponsorship: Not Available\nAbout the team", "sponsorship", "not_offered"),
+        ("Relocation:\nNo relocation\nVISA Sponsorship:\nNo\nTravel Requirements:", "sponsorship", "not_offered"),
+        ("Individuals who now or in the future require visa sponsorship are not eligible for our internship "
+         "or full-time opportunities.", "sponsorship", "not_offered"),
+        ("Baird is not currently hiring individuals for this position who now or in the future require "
+         "sponsorship for employment visa status.", "sponsorship", "not_offered"),
+        ("At this time, GEICO will not sponsor a new applicant for employment authorization for this position.",
+         "sponsorship", "not_offered"),
+        ("Indefinite U.S. work authorized individuals only. Future sponsorship for work authorization unavailable.",
+         "sponsorship", "not_offered"),
+        ("Please note that no relocation assistance or sponsorship is provided for the internship program.",
+         "sponsorship", "not_offered"),
+        ("Immigration sponsorship (i.e., H1-B visa, F-1 visa (OPT), TN visa or any other non-immigrant status) "
+         "is not currently available for this position.", "sponsorship", "not_offered"),
+        ("Legally authorized to work in the United States now and in the future", "sponsorship", "not_offered"),
+        ("We are unable to accommodate temporary student work authorizations, including initial Curricular "
+         "Practical Training (CPT).", "sponsorship", "not_offered"),
+        ("Visa Sponsorship: We do sponsor visas!", "sponsorship", "offered"),
+        ("We're happy to sponsor international candidates (e.g., STEM OPT, OPT, H1B, O1, TN).", "sponsorship", "offered"),
+        ("H-1B sponsorship available; OPT/CPT candidates welcome.", "sponsorship", "offered"),
+        ("Candidates must be authorized to work in the U.S. We welcome applicants eligible under CPT or OPT.",
+         "sponsorship", "opt_cpt"),
+        ("F-1 students are eligible if they are using Curricular Practical Training (CPT).", "sponsorship", "opt_cpt"),
+        ("- Bonus: Experience training models\n- Must be a U.S. Person due to required access to export-controlled "
+         "information", "citizenship", "us_person"),
+        ("This job requires a U.S. Person. A U.S. Person is a lawful permanent resident as defined in 8 U.S.C. "
+         "1101(a)(20).", "citizenship", "us_person"),
+        ("US Citizenship or Green Card (This is a legal requirement; no exceptions)", "citizenship", "us_person"),
+        ("To comply with ITAR, Rocket Lab Employees must be a U.S. citizen, lawful U.S. permanent resident, or be "
+         "eligible to obtain the required authorizations from the U.S. Department of State.",
+         "citizenship", "export_check"),
+        ("The person hired must either be a \u201cU.S. person\u201d as defined by 22 C.F.R. \u00a7 120.62 or otherwise "
+         "eligible for deemed export licensing.", "citizenship", "export_check"),
+        ("Where the position requires such access only US Persons will be considered.", "citizenship", "export_check"),
+        ("ITAR: Must be a U.S. Person. U.S. Citizenship required.", "citizenship", "required"),
+        ("Qualifications\n\u2022Must have an active DoD Secret security clearance.", "citizenship", "required"),
+    ],
+)
+def test_visa_phrasings_seen_in_real_postings(text, key, value):
+    tags = tag_posting("Software Engineering Intern", text)
+    assert tags[key]["v"] == value
+    assert_valid_quotes(tags, "Software Engineering Intern", text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "All applicants must possess or obtain authorization to work in the US for Zoetis.",
+        "Candidates must be authorized to work in the U.S. for the duration of this program.",
+        "Employees may receive a 100% company-sponsored medical HSA plan option.",
+        "Live Nation Media & Sponsorship creates music marketing programs.",
+        "Design and execute post-training runs (CPT, SFT, RL).",
+        "Sponsorship: Unfortunately, we are unable to sponsor new H1B employment visas at this time.",
+        "Visa Sponsorship: Visa sponsorship (including H-1B) may be available for some roles.",
+        "Able to identify ITAR product and know that access is restricted to only US Citizens and US Permanent "
+        "Residents; b) badge visitors.",
+    ],
+)
+def test_visa_rules_leave_non_statements_untagged(text):
+    tags = tag_posting("Software Engineering Intern", text)
+    assert "sponsorship" not in tags and "citizenship" not in tags
+
+
+def test_explicit_sponsorship_answer_beats_opt_cpt_acceptance():
+    text = "We welcome applicants eligible under CPT or OPT. This is not a position for which sponsorship will be provided."
+    assert tag_posting("Intern", text)["sponsorship"]["v"] == "not_offered"

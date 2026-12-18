@@ -42,6 +42,19 @@ export const WORK_MODE_LABELS = Object.freeze({
 
 const EASTERN_DATE = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", dateStyle: "short" });
 const NO_SPONSORSHIP = "No visa sponsorship";
+const US_PERSONS_ONLY = "US citizens & green card holders only";
+const EXPORT_CHECK = "Export-controlled: mostly US citizens & green card holders";
+const CITIZENSHIP_LABELS = {
+  required: ["US citizen required", "warn"],
+  us_person: [US_PERSONS_ONLY, "warn"],
+  export_check: [EXPORT_CHECK, "warn"],
+  not_required: ["Citizenship not required", "ok"],
+};
+const SPONSORSHIP_LABELS = {
+  not_offered: [NO_SPONSORSHIP, "warn"],
+  offered: ["Sponsorship offered", "ok"],
+  opt_cpt: ["OPT/CPT accepted", "ok"],
+};
 
 export const DEFAULT_FILTERS = Object.freeze({
   q: "",
@@ -604,26 +617,28 @@ export function extractTagChips(row) {
   const chips = [];
 
   const cit = tags.citizenship;
-  if (cit && typeof cit === "object" && cit.v && cit.v !== "unknown") {
+  if (cit && typeof cit === "object" && CITIZENSHIP_LABELS[cit.v]) {
+    const [label, tone] = CITIZENSHIP_LABELS[cit.v];
     chips.push({
       key: "citizenship",
-      label: cit.v === "required" ? "US citizen required" : "Citizenship not required",
+      label,
       valueText: String(cit.v),
       src: cit.src || "unknown",
       ev: typeof cit.ev === "string" ? cit.ev : "",
-      tone: cit.v === "required" ? "warn" : "ok",
+      tone,
     });
   }
 
   const spon = tags.sponsorship;
-  if (spon && typeof spon === "object" && spon.v && spon.v !== "unknown") {
+  if (spon && typeof spon === "object" && SPONSORSHIP_LABELS[spon.v]) {
+    const [label, tone] = SPONSORSHIP_LABELS[spon.v];
     chips.push({
       key: "sponsorship",
-      label: spon.v === "not_offered" ? NO_SPONSORSHIP : "Sponsorship offered",
+      label,
       valueText: String(spon.v),
       src: spon.src || "unknown",
       ev: typeof spon.ev === "string" ? spon.ev : "",
-      tone: spon.v === "not_offered" ? "warn" : "ok",
+      tone,
     });
   }
 
@@ -1158,10 +1173,13 @@ export function preparePosting(row) {
 
   const citV = tags.citizenship?.v;
   const citRequired = citV === "required";
+  const usPersonsOnly = citV === "us_person";
+  const exportCheck = citV === "export_check";
   const citUnverified = isPending || !citV || citV === "unknown";
 
   const sponV = tags.sponsorship?.v;
   const noSponsorship = sponV === "not_offered";
+  const optCptOnly = sponV === "opt_cpt";
   const sponUnverified = isPending || !sponV || sponV === "unknown";
 
   let classYears = null;
@@ -1229,8 +1247,11 @@ export function preparePosting(row) {
     sortMs,
     isPending,
     citRequired,
+    usPersonsOnly,
+    exportCheck,
     citUnverified,
     noSponsorship,
+    optCptOnly,
     sponUnverified,
     classYears,
     degrees,
@@ -1328,6 +1349,9 @@ export function getPostingEligibility(posting, profile = {}, filters = DEFAULT_F
   if ((studentVisa || filters.hideCitizenOnly) && posting.citRequired) {
     return conflict("US citizen required", tags.citizenship, "needs US citizenship");
   }
+  if (studentVisa && posting.usPersonsOnly) {
+    return conflict(US_PERSONS_ONLY, tags.citizenship, "US citizens and green card holders only");
+  }
   if (classYearConflict(posting, Number(gradYear || NaN)) || classYearConflict(posting, Number(filters.classYear || NaN))) {
     return conflict("Graduation year outside range", tags.class_years, "wrong grad year");
   }
@@ -1341,12 +1365,19 @@ export function getPostingEligibility(posting, profile = {}, filters = DEFAULT_F
   if (posting.citRequired) {
     return answer("warn", "US citizen required", tags.citizenship);
   }
+  if (posting.exportCheck && visa !== "citizen-permanent") {
+    return answer("warn", EXPORT_CHECK, tags.citizenship);
+  }
   if (posting.sponUnverified) {
     const label = posting.isPending ? "Visa eligibility unverified" : "Posting does not mention visa";
     return answer("warn", label);
   }
   if (posting.noSponsorship && visa !== "citizen-permanent") {
     return answer("warn", NO_SPONSORSHIP, tags.sponsorship);
+  }
+  if (posting.optCptOnly && visa !== "citizen-permanent") {
+    const label = visa === "opt-cpt" ? "OPT/CPT accepted" : "OPT/CPT only: sponsorship not stated";
+    return answer(visa === "opt-cpt" ? "ok" : "warn", label, tags.sponsorship);
   }
   if (visa === "opt-cpt") {
     return answer("warn", "Check OPT/CPT eligibility", tags.sponsorship);

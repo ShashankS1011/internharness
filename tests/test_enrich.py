@@ -733,3 +733,36 @@ def test_new_sitemap_other_postings_never_delay_student_family_descriptions(tmp_
     state["postings"][pharmacy["id"]]["title_source"] = "sitemap"
     ids = [item["id"] for item in build_workday_backlog(state, {}, registry_path=registry)]
     assert ids.index(data["id"]) < ids.index(pharmacy["id"])
+
+
+def test_rule_changes_retag_stored_descriptions_without_new_requests():
+    from internharness.tags import TAGS_VERSION
+
+    board = "greenhouse:acme"
+    posting = _posting(board, "greenhouse", "1", "Software Intern", "https://example.com/gh/1")
+    now = "2026-12-18T07:00:00Z"
+    state = apply_poll(empty_state(), [_poll_result(board, "greenhouse", [posting])], observed_at=now)
+    record = state["postings"][posting["id"]]
+    record.update(
+        tag_status="rules", tags={}, enriched_listing_hash=record["listing_hash"], detail_checked_at=now,
+    )
+    text = "Build tools.\nSponsorship: Not Available\nApply now."
+    cache = {posting["id"]: {"text": text, "sha256": sha256_text(text)}}
+
+    def unexpected_request(request):
+        raise AssertionError(f"unexpected request: {request.url}")
+
+    def run(current_state):
+        return asyncio.run(enrich_state(
+            current_state, cache, observed_at=now, max_requests=0,
+            transport=httpx.MockTransport(unexpected_request),
+        ))
+
+    output, _, summary = run(state)
+    retagged = output["postings"][posting["id"]]
+    assert retagged["tags"]["sponsorship"]["v"] == "not_offered"
+    assert retagged["tags_version"] == TAGS_VERSION
+    assert summary["retagged"] == 1
+
+    _, _, again = run(output)
+    assert again["retagged"] == 0
