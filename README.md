@@ -11,6 +11,10 @@ Every 10 minutes, a GitHub Actions workflow polls ~3,500 public ATS boards (Gree
 - **Freshness first.** New postings sort to the top using real ATS publish dates (including Workday detail start dates) and exact first-seen timestamps. Older year-round listings are hidden behind a 30-day default window with an option to include them.
 - **Fast and private.** Filtering and your saved/applied tracker run locally in the browser with no accounts, no tracking, and JSON/CSV export.
 
+## Use your own AI agent
+
+The local agent tools can help you rank roles, plan practice, and prepare application drafts. Student data you share through the agent workflow goes to the AI agent you choose and is never sent to InternHarness or its author. Your agent provider may process that data under its own terms. [Agent quickstart](docs/agent-quickstart.md)
+
 ## How it works
 
 ```text

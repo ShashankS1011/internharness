@@ -4,7 +4,7 @@ I built InternHarness to help you find roles, decide what to build next, and pre
 
 ## Install
 
-From the InternHarness source checkout, with Python 3.11 or newer:
+The local agent tools support macOS and Linux, including Linux under WSL. Use Python 3.11 or newer. Start in the InternHarness source checkout.
 
 ```sh
 python -m venv .venv
@@ -14,7 +14,7 @@ mkdir -p ~/internharness-workspace
 cd ~/internharness-workspace
 ```
 
-Keep this workspace outside Git and cloud-synced folders. The commands below use the current directory explicitly so they work even if you have set `IH_HOME`. Without `--root`, setup uses `IH_HOME` or an existing workspace in this directory or an ancestor if available. Otherwise, it uses the current directory if empty or containing only InternHarness files. Setup prints the absolute workspace path and puts the project configuration and skills there.
+Choose a dedicated private local workspace outside Git checkouts, public or web-serving directories, and cloud-synced folders. The commands below use the current directory explicitly so they work even if you have set `IH_HOME`. Without `--root`, setup uses `IH_HOME` or an existing workspace in this directory or an ancestor if available. Otherwise, it uses the current directory if empty or containing only InternHarness files. Setup prints the absolute workspace path and puts the project configuration and skills there.
 
 ## Set up your client
 
@@ -38,4 +38,4 @@ Trust the workspace so Codex loads `.codex/config.toml`. Approve the save tools 
 
 ## Privacy
 
-Your profile, stories, plan, and tracker live in `profile.json`, `stories.json`, `plan.json`, and `tracker.jsonl` in your local workspace. Saved excerpts go in `sources/` and drafts in `packets/`. InternHarness sync downloads public postings from GitHub and uploads no personal files. Your agent vendor may process what you type, paste, or let the agent read through tool results, under that vendor's terms. For a workflow without a cloud model, use the local commands, starting with `ih --root "$PWD" intake --family swe` (or `data` or `ai_ml`). Run `ih --help` to see the rest.
+Your profile, stories, plan, and tracker live in `profile.json`, `stories.json`, `plan.json`, and `tracker.jsonl` in your local workspace. Saved excerpts go in `sources/` and drafts in `packets/`. Student data you share through this workflow goes to the AI agent you choose and is never sent to InternHarness or its author. Your agent provider may process what you type, paste, or let the agent read through tool results under its own terms. InternHarness sync downloads public postings from GitHub. You can also use the local commands without a cloud model, starting with `ih --root "$PWD" intake --family swe` (or `data` or `ai_ml`). Run `ih --help` to see the rest.
