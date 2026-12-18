@@ -21,7 +21,7 @@ I'm Arnold Okoye, a data sciences student at Penn State. I built InternHarness b
 | | **Browse the feed** | **Use it with your AI** |
 |---|---|---|
 | **What you get** | Every internship we find, with filters for who can apply | A ranked shortlist made for you, a plan for what to build next, and drafts for your applications |
-| **What you need** | A web browser | A Mac or Linux computer (Windows works through WSL), Python 3.11+, and Claude Code, Codex or Gemini |
+| **What you need** | A web browser | A Mac or Linux computer (Windows works through WSL), Python 3.11+, and Claude Code, Codex or Gemini (through Antigravity) |
 | **Setup** | None. [Open the site](https://arnoldokoye.github.io/internharness/) | About 10 minutes. [Start here](#use-it-with-your-ai) |
 | **Cost** | Free | Free. It runs on the AI plan you already have |
 
@@ -35,7 +35,7 @@ I'm Arnold Okoye, a data sciences student at Penn State. I built InternHarness b
 
 ## Use it with your AI
 
-**What you need:** about 10 minutes, Python 3.11 or newer, and one AI coding tool: [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex CLI](https://github.com/openai/codex) or [Gemini CLI](https://github.com/google-gemini/gemini-cli). A $20 plan is enough.
+**What you need:** about 10 minutes, Python 3.11 or newer, and one AI coding tool: [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex CLI](https://github.com/openai/codex) or Gemini through [Antigravity](https://antigravity.google/). A $20 plan is enough.
 
 **1. Install it**
 
@@ -50,7 +50,7 @@ python -m pip install ".[agent]"
 
 ```sh
 mkdir -p ~/internharness-workspace && cd ~/internharness-workspace
-ih --root "$PWD" setup --client claude     # or: codex, gemini, antigravity
+ih --root "$PWD" setup --client claude     # or: codex, antigravity
 ```
 
 **3. Download today's internships**
@@ -63,7 +63,7 @@ ih --root "$PWD" sync
 
 - Claude Code: run `/ih-intake`
 - Codex: run `$ih-intake`
-- Gemini: ask it to "use the ih-intake skill"
+- Gemini (Antigravity): ask it to "use the ih-intake skill"
 
 It asks what you're looking for (software, data or AI/ML), how much time you have each week, and about something you've built. You can paste part of your resume or skip it. It turns your answers into short "stories" about your skills, and you confirm each one before it counts.
 
