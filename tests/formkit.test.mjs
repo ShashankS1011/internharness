@@ -295,6 +295,8 @@ describe("formkit ATS fixture scanning, filling, and built-in refusals", () => {
     // Each field carries a selector that finds the same control again (for locator-based clients).
     assert.equal(byLabel["First Name"].sel, "#first_name");
     assert.equal(byLabel["Authorized to work in the US"].sel, "#auth_combo");
+    assert.equal(byLabel["Resume/CV"].hint, "file_upload");
+    assert.equal(scanned.fields.find((f) => f.sel === "#terms").refused, "refused_consent");
     for (const field of scanned.fields) {
       assert.equal(doc.querySelectorAll(field.sel).length, 1, field.label);
     }
@@ -581,7 +583,8 @@ describe("Greenhouse live form regressions", () => {
     const field = reactField("candidate-location", "Location (City)");
     const { doc, win } = makeDoc([field.shell], "job-boards.greenhouse.io");
     const kit = IH._withDom(doc, win);
-    const [{ id, label }] = kit.scan().fields;
+    const [{ id, label, hint }] = kit.scan().fields;
+    assert.equal(hint, "type_and_pick");
     const result = await kit.fill({ [id]: "Columbus, Ohio" });
     assert.deepEqual(result.needs_click, [{ id, label, value: "Columbus, Ohio", hint: "type_and_pick" }]);
     assert.deepEqual(field.input.events, []);

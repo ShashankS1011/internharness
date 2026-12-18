@@ -192,11 +192,20 @@
 			return parts.join(" > ");
 		}
 
+		const isLocationAutocomplete = ({ el, kind, ats, label }) => kind === "combobox" &&
+			(el.id === "candidate-location" || ats === "greenhouse" && /^location \(city\)$/i.test(label));
+
 		function reg(spec) {
 			const id = "ih_" + registry.size;
 			registry.set(id, spec);
 			const { label, kind, required, options, section } = spec;
 			const out = { id, label, kind, required: !!required, value: readValue(spec), sel: selectorFor(spec.el) };
+			// Clients that fill through their own locators need what fill() would decide.
+			const refused = isRefusedField(spec.el.type || kind, (section || "") + " " + label) ||
+				(spec.el.type === "submit" || kind === "combobox" && SUBMIT.test(textOf(spec.el)) ? "refused_submit" : null);
+			if (refused) out.refused = refused;
+			else if (kind === "file") out.hint = "file_upload";
+			else if (isLocationAutocomplete(spec)) out.hint = "type_and_pick";
 			if (kind === "radio" && spec.radios?.length > 1) out.option_sels = spec.radios.map(selectorFor);
 			if (options?.length) out.options = options;
 			if (section) out.section = section;
@@ -395,7 +404,7 @@
 					if (el.type === "submit" || kind === "combobox" && SUBMIT.test(textOf(el))) reason = "refused_submit";
 					else if (kind === "file") hint = "file_upload";
 					else if (kind === "combobox") {
-						if (el.id === "candidate-location" || ats === "greenhouse" && /^location \(city\)$/i.test(label)) hint = "type_and_pick";
+						if (isLocationAutocomplete(spec)) hint = "type_and_pick";
 						else {
 							reason = await pickListbox(spec, value);
 							if (reason === "open_and_pick") { hint = reason; reason = null; }
