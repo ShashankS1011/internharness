@@ -44,7 +44,7 @@ def test_parser_with_spike_posting(ats):
     assert posting["ats"] == ats
     for field, value in case["expected"].items():
         assert posting[field] == value
-    assert result["requests"] == (2 if ats == "workday" else 1)
+    assert result["requests"] == (3 if ats == "workday" else 1)
     if ats == "workday":
         # Fixture has "Posted 22 Days Ago" relative to 2026-12-16 -> 2026-11-24.
         assert posting["ats_published_at"] == "2026-11-24"
@@ -76,6 +76,8 @@ def test_workday_fetches_second_page_of_both_queries_and_unions_results():
     filler = {"title": "Manager for Campus Programs"}
 
     def response(request):
+        if request.method == "GET" and request.url.path.endswith("/siteMap.xml"):
+            return httpx.Response(404)
         data = json.loads(request.content)
         assert data["limit"] == 20
         search, offset = data["searchText"], data["offset"]
@@ -93,6 +95,8 @@ def test_failed_workday_query_discards_partial_board_result():
     case = CASES["workday"]
 
     def response(request):
+        if request.method == "GET" and request.url.path.endswith("/siteMap.xml"):
+            return httpx.Response(404)
         if json.loads(request.content)["searchText"] == "co-op":
             return httpx.Response(403)
         return httpx.Response(200, json=case["payload"])
@@ -101,7 +105,7 @@ def test_failed_workday_query_discards_partial_board_result():
     assert not result["ok"]
     assert result["complete"] is False
     assert result["postings"] == []
-    assert result["statuses"] == [200, 403]
+    assert result["statuses"] == [404, 200, 403]
 
 
 def test_workday_accepts_changed_reported_total_for_a_complete_second_page():
@@ -112,6 +116,8 @@ def test_workday_accepts_changed_reported_total_for_a_complete_second_page():
     requests = []
 
     def response(request):
+        if request.method == "GET" and request.url.path.endswith("/siteMap.xml"):
+            return httpx.Response(404)
         query = json.loads(request.content)
         requests.append((query["searchText"], query["offset"]))
         if query["offset"] == 0:
@@ -130,6 +136,8 @@ def test_workday_caps_at_five_pages_and_marks_truncated_board_incomplete():
     requests = []
 
     def response(request):
+        if request.method == "GET" and request.url.path.endswith("/siteMap.xml"):
+            return httpx.Response(404)
         query = json.loads(request.content)
         search, offset = query["searchText"], query["offset"]
         requests.append((search, offset))
@@ -154,6 +162,8 @@ def test_workday_within_five_pages_with_consistent_counts_is_complete():
     board = Board("NVIDIA", "workday", "nvidia", "wd5", "NVIDIAExternalCareerSite")
 
     def response(request):
+        if request.method == "GET" and request.url.path.endswith("/siteMap.xml"):
+            return httpx.Response(404)
         query = json.loads(request.content)
         search, offset = query["searchText"], query["offset"]
         if search == "intern":
@@ -277,6 +287,8 @@ def test_workday_posted_on_relative_dates_and_null_for_30_plus():
     }
 
     def handler(request):
+        if request.method == "GET" and request.url.path.endswith("/siteMap.xml"):
+            return httpx.Response(404)
         q = json.loads(request.content)
         if q["searchText"] == "intern":
             return httpx.Response(200, json=payload)
@@ -306,6 +318,8 @@ def test_workday_deep_sweep_covers_1121_row_tenant_and_never_accrues_misses():
 
     def make_handler(run_offsets):
         def handler(request):
+            if request.method == "GET" and request.url.path.endswith("/siteMap.xml"):
+                return httpx.Response(404)
             query = json.loads(request.content)
             search, offset = query["searchText"], query["offset"]
             if search == "co-op":
@@ -372,6 +386,8 @@ def test_workday_facet_narrowing_reduces_1121_to_240_interns():
     applied_seen = []
 
     def handler(request):
+        if request.method == "GET" and request.url.path.endswith("/siteMap.xml"):
+            return httpx.Response(404)
         q = json.loads(request.content)
         search, offset, applied = q["searchText"], q["offset"], q.get("appliedFacets") or {}
         if search == "co-op":
@@ -406,6 +422,8 @@ def test_workday_deep_sweep_enforces_concurrency_one_and_preserves_first_pages_o
     deep_peak = 0
 
     async def handler(request):
+        if request.method == "GET" and request.url.path.endswith("/siteMap.xml"):
+            return httpx.Response(404)
         nonlocal deep_active, deep_peak
         q = json.loads(request.content)
         search, offset = q["searchText"], q["offset"]

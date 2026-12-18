@@ -13,6 +13,14 @@ import httpx
 
 from .classifiers import geography, is_internship, role, term_values
 from .registry import Board, extract_workday_req_key
+from .workday_sitemap import (
+    SITEMAP_MAX_BYTES,
+    SITEMAP_MAX_URLS,
+    SitemapParseError,
+    WorkdaySitemapParser,
+    is_xml_content_type,
+    provisional_posting_from_sitemap_url,
+)
 
 WORKDAY_LIMIT = 20
 WORKDAY_MAX_PAGES = 5
@@ -145,6 +153,59 @@ class Network:
             return response.json()
         except ValueError as error:
             raise PollError("invalid JSON (HTTP 200)") from error
+
+    async def request_sitemap(
+        self,
+        url,
+        statuses,
+        *,
+        max_bytes: int = SITEMAP_MAX_BYTES,
+        max_urls: int = SITEMAP_MAX_URLS,
+    ) -> list[str]:
+        """Stream and safely parse a Workday siteMap.xml under the same host/cluster pacing."""
+        host = urlsplit(url).hostname
+        cluster = host_cluster_key(host)
+        loop = asyncio.get_running_loop()
+        headers = {"Accept": "application/xml, text/xml;q=0.9"}
+
+        async def _stream() -> list[str]:
+            async with self.client.stream("GET", url, headers=headers) as response:
+                status = response.status_code
+                statuses.append(status)
+                if status == 429 or 500 <= status < 600:
+                    header = response.headers.get("Retry-After")
+                    delay = retry_delay(header, 0)
+                    if status == 429 or header:
+                        self.ready_at[host] = max(self.ready_at[host], loop.time() + delay)
+                    if delay > MAX_RETRY_WAIT:
+                        raise PollError(f"HTTP {status}, retry deferred ({math.ceil(delay)}s)")
+                    raise PollError(f"sitemap HTTP {status}")
+                if status != 200:
+                    raise PollError(f"sitemap HTTP {status}")
+                if not is_xml_content_type(response.headers.get("content-type")):
+                    raise PollError("sitemap non-XML content type")
+                parser = WorkdaySitemapParser(max_bytes=max_bytes, max_urls=max_urls)
+                try:
+                    async for chunk in response.aiter_bytes(chunk_size=65536):
+                        parser.feed(chunk)
+                    return parser.close()
+                except SitemapParseError as error:
+                    raise PollError(f"sitemap parse error: {error}") from error
+
+        async with self.limits[host]:
+            while (wait := max(self.ready_at[host], self.ready_at[cluster]) - loop.time()) > 0:
+                if wait > MAX_RETRY_WAIT:
+                    raise PollError(f"host cooldown deferred ({math.ceil(wait)}s)")
+                await asyncio.sleep(wait)
+            try:
+                if cluster and cluster != (host or "").lower():
+                    async with self.cluster_limits[cluster], self.global_limit:
+                        return await _stream()
+                async with self.global_limit:
+                    return await _stream()
+            except httpx.HTTPError as error:
+                statuses.append(0)
+                raise PollError(f"sitemap {type(error).__name__}") from error
 
 
 def as_object(value):
@@ -531,12 +592,36 @@ async def fetch_rows(board, fetch, *, deep_cursors: dict[str, int] | None = None
     return rows, complete, {}
 
 
+async def _poll_workday_sitemap(
+    network,
+    board: Board,
+    statuses: list[int],
+    *,
+    has_open_postings: bool = False,
+) -> tuple[dict[str, dict], int, int]:
+    locs = await network.request_sitemap(board.sitemap_url, statuses)
+    valid_jobs = 0
+    postings: dict[str, dict] = {}
+    for loc in locs:
+        is_job, posting = provisional_posting_from_sitemap_url(
+            board, loc, canonicalize_url=canonical_url
+        )
+        if is_job:
+            valid_jobs += 1
+            if posting is not None:
+                postings.setdefault(posting["id"], posting)
+    if valid_jobs == 0 and has_open_postings:
+        raise PollError("empty sitemap for board with open postings")
+    return postings, len(locs), len(postings)
+
+
 async def poll_board(
     network,
     board,
     *,
     deep_cursors: dict[str, int] | None = None,
     observed_at: datetime | None = None,
+    has_open_postings: bool = False,
 ):
     statuses = []
     obs_time = observed_at or datetime.now(timezone.utc)
@@ -549,17 +634,48 @@ async def poll_board(
     error = None
     complete = False
     next_cursors: dict[str, int] = {}
-    try:
-        raw_rows, complete, next_cursors = await fetch_rows(board, fetch, deep_cursors=deep_cursors)
-        for row in raw_rows:
-            posting = normalize(board, row, observed_at=obs_time)
-            if posting is not None:
-                postings.setdefault(posting["id"], posting)
-    except PollError as failure:
-        postings.clear()
-        complete = False
-        next_cursors = {}
-        error = str(failure)
+    discovery_path: str | None = None
+    sitemap_urls: int | None = None
+    sitemap_candidates: int | None = None
+
+    if board.ats == "workday":
+        try:
+            postings, sitemap_urls, sitemap_candidates = await _poll_workday_sitemap(
+                network, board, statuses, has_open_postings=has_open_postings
+            )
+            complete = True
+            discovery_path = "sitemap"
+        except PollError:
+            postings.clear()
+            sitemap_urls = None
+            sitemap_candidates = None
+            try:
+                raw_rows, complete, next_cursors = await fetch_rows(
+                    board, fetch, deep_cursors=deep_cursors
+                )
+                for row in raw_rows:
+                    posting = normalize(board, row, observed_at=obs_time)
+                    if posting is not None:
+                        postings.setdefault(posting["id"], posting)
+                discovery_path = "list"
+            except PollError as failure:
+                postings.clear()
+                complete = False
+                next_cursors = {}
+                error = str(failure)
+                discovery_path = "failed"
+    else:
+        try:
+            raw_rows, complete, next_cursors = await fetch_rows(board, fetch, deep_cursors=deep_cursors)
+            for row in raw_rows:
+                posting = normalize(board, row, observed_at=obs_time)
+                if posting is not None:
+                    postings.setdefault(posting["id"], posting)
+        except PollError as failure:
+            postings.clear()
+            complete = False
+            next_cursors = {}
+            error = str(failure)
     result = {
         "board": board.key,
         "ats": board.ats,
@@ -572,6 +688,11 @@ async def poll_board(
     }
     if next_cursors:
         result["deep_cursors"] = next_cursors
+    if discovery_path is not None:
+        result["discovery_path"] = discovery_path
+    if sitemap_urls is not None:
+        result["sitemap_urls"] = sitemap_urls
+        result["sitemap_candidates"] = sitemap_candidates or 0
     return result
 
 
@@ -604,16 +725,22 @@ async def poll_boards(
     deep_cursors: dict[str, dict[str, int]] | None = None,
     observed_at: datetime | None = None,
     remaining_poll_seconds=None,
+    open_boards: set[str] | None = None,
 ):
     obs_time = observed_at or datetime.now(timezone.utc)
     cursors_by_board = deep_cursors or {}
+    open_set = open_boards or set()
 
     async def _run(active_client: httpx.AsyncClient):
         network = Network(active_client)
 
         async def poll_one(board):
             return await poll_board(
-                network, board, deep_cursors=cursors_by_board.get(board.key), observed_at=obs_time,
+                network,
+                board,
+                deep_cursors=cursors_by_board.get(board.key),
+                observed_at=obs_time,
+                has_open_postings=board.key in open_set,
             )
 
         if remaining_poll_seconds is None:

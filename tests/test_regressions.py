@@ -118,6 +118,8 @@ def test_finding_04_workday_campus_or_recruiting_job_family_facet_does_not_drop_
     campus_only = [{"title": "Internal Campus Security Officer", "externalPath": "/job/Boston/Campus-Officer_JR999"}]
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/siteMap.xml"):
+            return httpx.Response(404)
         q = json.loads(request.content)
         if q["searchText"] == "co-op":
             return httpx.Response(200, json={"total": 0, "jobPostings": []})
@@ -225,6 +227,8 @@ def test_finding_08_missing_state_on_single_poll_does_not_reset_saved_deep_curso
     }
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/siteMap.xml"):
+            return httpx.Response(404)
         q = json.loads(request.content)
         if q["searchText"] == "co-op":
             return httpx.Response(200, json={"total": 0, "jobPostings": []})
@@ -353,6 +357,8 @@ def test_finding_12c_workday_compound_underscore_req_ids_do_not_collide():
     }
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/siteMap.xml"):
+            return httpx.Response(404)
         q = json.loads(request.content)
         if q["searchText"] == "co-op":
             return httpx.Response(200, json={"total": 0, "jobPostings": []})

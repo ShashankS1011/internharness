@@ -57,6 +57,24 @@ def _last_confirmed_open(rec: dict) -> datetime:
     return last_seen
 
 
+def extract_open_boards(state: dict) -> set[str]:
+    """Return board keys that currently have at least one open posting in state."""
+    return {
+        rec["board"]
+        for rec in state.get("postings", {}).values()
+        if isinstance(rec, dict) and not rec.get("closed_at") and isinstance(rec.get("board"), str)
+    }
+
+
+def extract_active_posting_ids(state: dict) -> set[str]:
+    """Return active (non-closed) posting IDs currently persisted in state."""
+    return {
+        pid
+        for pid, rec in state.get("postings", {}).items()
+        if isinstance(rec, dict) and not rec.get("closed_at")
+    }
+
+
 def extract_deep_cursors(state: dict) -> dict[str, dict[str, int]]:
     """Return {board_key: {search: offset}} for incomplete Workday boards."""
     cursors: dict[str, dict[str, int]] = {}
