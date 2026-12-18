@@ -31,7 +31,14 @@ from .poll import (
 from .registry import Board, load_registry, shard_index
 from .state import close_posting, close_stale_postings, listing_hash
 from .tags import MAX_DESCRIPTION_CHARS, html_to_text, model_tagger, tag_posting
-from .workday_details import BACKLOG_PER_HOST, BACKLOG_PER_SHARD, MAX_BACKLOG_ENTRY_BYTES, WORKDAY_SHARDS
+from .workday_details import (
+    MAX_BACKLOG_BYTES,
+    MAX_BACKLOG_ENTRIES,
+    MAX_BACKLOG_ENTRIES_PER_SHARD,
+    MAX_BACKLOG_ENTRY_BYTES,
+    WORKDAY_SHARDS,
+    normalize_workday_title,
+)
 
 DETAIL_BUDGET_PER_HOST = 150
 DETAIL_CLOSURE_RECHECK_HOURS = 6
@@ -372,42 +379,136 @@ def _needs_detail_closure(rec: dict, board: dict, now_dt: datetime) -> bool:
     )
 
 
+def _is_sibling_source(rec: dict) -> bool:
+    source = rec.get("description_source")
+    return isinstance(source, str) and source.startswith("sibling:")
+
+
+def _rec_freshness_ts(rec: dict) -> float:
+    published = rec.get("posting", {}).get("ats_published_at")
+    if isinstance(published, str) and published.strip():
+        raw = published.strip()
+        try:
+            if len(raw) == 10:
+                return datetime.fromisoformat(raw).replace(tzinfo=timezone.utc).timestamp()
+            dt = _parse_ts(raw)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.timestamp()
+        except ValueError:
+            pass
+    return _parse_ts(rec["first_seen_at"]).timestamp()
+
+
+def _round_robin_by_title(items_by_tenant: dict[str, dict[str, list[tuple]]]) -> list[tuple]:
+    """Interleave items within each tenant round-robin across distinct normalized titles."""
+    scheduled: list[tuple] = []
+    for by_title in items_by_tenant.values():
+        queues: list[tuple[tuple, list[tuple]]] = []
+        for norm_title, items in by_title.items():
+            items.sort(key=lambda entry: (entry[0], -entry[1], entry[2]))
+            first = items[0]
+            queues.append(((first[0], -first[1], norm_title), items))
+        queues.sort(key=lambda item: item[0])
+        max_len = max((len(q) for _, q in queues), default=0)
+        for round_idx in range(max_len):
+            for _, queue in queues:
+                if round_idx < len(queue):
+                    attempts, ts_val, pid, board, posting, lhash, sibling_count = queue[round_idx]
+                    scheduled.append((attempts, round_idx, -ts_val, pid, board, posting, lhash, sibling_count))
+    scheduled.sort(key=lambda entry: entry[:4])
+    return scheduled
+
+
 def build_workday_backlog(state: dict, cache: dict, *, registry_path=None) -> list[dict]:
+    """Build priority-ordered, near-duplicate-grouped Workday detail backlog.
+
+    Order:
+    1. Missing target-family groups (role_family != "Other"), newest first, one per (board, normalized_title).
+    2. Missing "Other" groups, newest first, one per (board, normalized_title).
+    3. Low-priority own-text upgrades for sibling-filled target-family postings, round-robin across titles.
+    4. Low-priority own-text upgrades for sibling-filled "Other" postings, round-robin across titles.
+    """
     boards = {board.key: board for board in load_registry(registry_path) if board.ats == "workday"}
-    candidates = []
+    missing_groups: dict[tuple[str, str], list[tuple]] = defaultdict(list)
+    upgrade_target: dict[str, dict[str, list[tuple]]] = defaultdict(lambda: defaultdict(list))
+    upgrade_other: dict[str, dict[str, list[tuple]]] = defaultdict(lambda: defaultdict(list))
+
     for pid, rec in state["postings"].items():
         board = boards.get(rec["board"])
         if board is None or rec.get("closed_at") or rec["posting"]["ats"] != "workday":
             continue
+        attempts = rec.get("detail_attempts", 0)
+        if attempts >= MAX_WORKDAY_DETAIL_ATTEMPTS:
+            continue
         posting = rec["posting"]
         lhash = rec.get("listing_hash") or listing_hash(posting)
         needs_desc = pid not in cache or rec.get("enriched_listing_hash") != lhash
-        attempts = rec.get("detail_attempts", 0)
-        if needs_desc and attempts < MAX_WORKDAY_DETAIL_ATTEMPTS:
-            age = _parse_ts(rec.get("last_detail_attempt_at") or rec["first_seen_at"])
-            candidates.append((attempts, age, pid, board, posting, lhash))
+        norm_title = normalize_workday_title(posting.get("title", ""))
+        group_title = norm_title if norm_title else f"__id__:{pid}"
+        ts_val = _rec_freshness_ts(rec)
+        if needs_desc:
+            missing_groups[(board.key, group_title)].append((attempts, ts_val, pid, board, posting, lhash))
+        elif _is_sibling_source(rec):
+            bucket = upgrade_other if posting.get("role_family") == "Other" else upgrade_target
+            bucket[board.key][group_title].append((attempts, ts_val, pid, board, posting, lhash, 0))
 
-    backlog = []
+    missing_target: dict[str, dict[str, list[tuple]]] = defaultdict(lambda: defaultdict(list))
+    missing_other: dict[str, dict[str, list[tuple]]] = defaultdict(lambda: defaultdict(list))
+    for (board_key, group_title), members in missing_groups.items():
+        members.sort(key=lambda entry: (entry[0], -entry[1], entry[2]))
+        attempts, _, pid, board, posting, lhash = members[0]
+        newest_ts = max(entry[1] for entry in members)
+        is_target = any(entry[4].get("role_family") != "Other" for entry in members)
+        sibling_count = len(members) - 1
+        bucket = missing_target if is_target else missing_other
+        bucket[board_key][group_title].append((attempts, newest_ts, pid, board, posting, lhash, sibling_count))
+
+    ordered_tiers = (
+        _round_robin_by_title(missing_target),
+        _round_robin_by_title(missing_other),
+        _round_robin_by_title(upgrade_target),
+        _round_robin_by_title(upgrade_other),
+    )
+
+    backlog: list[dict] = []
     counts: dict[int, int] = defaultdict(int)
-    by_host: dict[str, int] = defaultdict(int)
-    for _, _, pid, board, posting, lhash in sorted(candidates, key=lambda entry: entry[:3]):
-        shard = shard_index(board, WORKDAY_SHARDS)
-        # Keep a slow or rate-limited tenant from filling its shard's backlog.
-        if counts[shard] >= BACKLOG_PER_SHARD or by_host[board.host] >= BACKLOG_PER_HOST:
-            continue
-        _, url, _ = detail_request_for_posting(board, posting)
-        entry = {"id": pid, "url": url, "listing_hash": lhash}
-        if len(pid) > 1024 or len(json.dumps(
-            entry, ensure_ascii=False, separators=(",", ":"),
-        ).encode()) > MAX_BACKLOG_ENTRY_BYTES:
-            continue
-        backlog.append(entry)
-        counts[shard] += 1
-        by_host[board.host] += 1
+    total_bytes = 2  # JSON array brackets "[]"
+    for tier in ordered_tiers:
+        for _, _, _, pid, board, posting, lhash, sibling_count in tier:
+            if len(backlog) >= MAX_BACKLOG_ENTRIES:
+                return backlog
+            shard = shard_index(board, WORKDAY_SHARDS)
+            if counts[shard] >= MAX_BACKLOG_ENTRIES_PER_SHARD:
+                continue
+            if len(pid) > 1024:
+                continue
+            _, url, _ = detail_request_for_posting(board, posting)
+            entry: dict = {"id": pid, "url": url, "listing_hash": lhash}
+            if sibling_count > 0:
+                entry["sibling_count"] = sibling_count
+            encoded_len = len(json.dumps(entry, ensure_ascii=False, separators=(",", ":")).encode())
+            if encoded_len > MAX_BACKLOG_ENTRY_BYTES:
+                continue
+            extra = encoded_len + (1 if backlog else 0)
+            if total_bytes + extra > MAX_BACKLOG_BYTES:
+                return backlog
+            backlog.append(entry)
+            counts[shard] += 1
+            total_bytes += extra
     return backlog
 
 
-def _cache_detail(rec: dict, cache: dict, pid: str, text: str, start_date: str | None, fetched_at: str) -> None:
+def _cache_detail(
+    rec: dict,
+    cache: dict,
+    pid: str,
+    text: str,
+    start_date: str | None,
+    fetched_at: str,
+    *,
+    description_source: str | None = None,
+) -> None:
     if start_date:
         rec["posting"]["ats_published_at"] = start_date
         rec["detail_published_at"] = start_date
@@ -417,6 +518,10 @@ def _cache_detail(rec: dict, cache: dict, pid: str, text: str, start_date: str |
         cache[pid] = {"id": pid, "sha256": sha, "fetched_at": fetched_at, "text": text}
     lhash = rec.get("listing_hash") or listing_hash(rec["posting"])
     _apply_tags_to_record(rec, text, sha=sha, lhash=lhash, timestamp=fetched_at)
+    if description_source is not None:
+        rec["description_source"] = description_source
+    elif rec["posting"]["ats"] == "workday":
+        rec["description_source"] = "cxs"
     if rec["posting"]["ats"] != "workday":
         rec["detail_checked_at"] = fetched_at
 
@@ -435,7 +540,8 @@ def _ingest_workday_details(postings, boards, cache, details) -> int:
         ):
             continue
         if detail["outcome"] == "ok":
-            _cache_detail(rec, cache, pid, detail["text"], None, observed_at)
+            source = detail.get("source") if isinstance(detail.get("source"), str) else "cxs"
+            _cache_detail(rec, cache, pid, detail["text"], None, observed_at, description_source=source)
             rec.pop("detail_attempts", None)
             rec.pop("last_detail_attempt_at", None)
             fetched += 1
@@ -445,6 +551,58 @@ def _ingest_workday_details(postings, boards, cache, details) -> int:
                 rec["detail_attempts"] = min(MAX_WORKDAY_DETAIL_ATTEMPTS, rec.get("detail_attempts", 0) + 1)
                 rec["last_detail_attempt_at"] = observed_at
     return fetched
+
+
+def _fill_workday_siblings(postings: dict, cache: dict, *, observed_at: str) -> int:
+    """Share authoritative cached Workday descriptions with same-board, same-normalized-title siblings."""
+    authoritative: dict[tuple[str, str], tuple[float, str, str, str]] = {}
+    for pid, rec in postings.items():
+        if rec.get("closed_at") or rec["posting"]["ats"] != "workday":
+            continue
+        if _is_sibling_source(rec):
+            continue
+        cached = cache.get(pid)
+        if not cached or not cached.get("text"):
+            continue
+        lhash = rec.get("listing_hash") or listing_hash(rec["posting"])
+        if rec.get("enriched_listing_hash") != lhash:
+            continue
+        norm_title = normalize_workday_title(rec["posting"].get("title", ""))
+        if not norm_title:
+            continue
+        key = (rec["board"], norm_title)
+        ts_val = _rec_freshness_ts(rec)
+        existing = authoritative.get(key)
+        if existing is None or (ts_val, pid) > (existing[0], existing[1]):
+            authoritative[key] = (ts_val, pid, cached["text"], cached["sha256"])
+
+    if not authoritative:
+        return 0
+
+    filled = 0
+    for pid, rec in sorted(postings.items()):
+        if rec.get("closed_at") or rec["posting"]["ats"] != "workday":
+            continue
+        lhash = rec.get("listing_hash") or listing_hash(rec["posting"])
+        needs_desc = pid not in cache or rec.get("enriched_listing_hash") != lhash
+        if not needs_desc:
+            continue
+        norm_title = normalize_workday_title(rec["posting"].get("title", ""))
+        if not norm_title:
+            continue
+        source_entry = authoritative.get((rec["board"], norm_title))
+        if source_entry is None:
+            continue
+        _, rep_pid, rep_text, rep_sha = source_entry
+        if rep_pid == pid or not rep_pid.startswith(rec["board"] + ":"):
+            continue
+        cache[pid] = {"id": pid, "sha256": rep_sha, "fetched_at": observed_at, "text": rep_text}
+        _apply_tags_to_record(rec, rep_text, sha=rep_sha, lhash=lhash, timestamp=observed_at)
+        rec["description_source"] = f"sibling:{rep_pid}"
+        rec.pop("detail_attempts", None)
+        rec.pop("last_detail_attempt_at", None)
+        filled += 1
+    return filled
 
 
 async def enrich_state(
@@ -486,6 +644,7 @@ async def enrich_state(
     closed_stale = close_stale_postings(
         {"boards": boards_state, "postings": postings_state}, observed_at=now_ts
     )
+    sibling_filled = _fill_workday_siblings(postings_state, out_cache, observed_at=now_ts)
     now_dt = _parse_ts(now_ts)
     tagged_from_cache = 0
     batch_work: dict[str, list[tuple[str, str, bool]]] = defaultdict(list)
@@ -569,8 +728,9 @@ async def enrich_state(
         "requests": 0,
         "requests_by_host": defaultdict(int),
         "fetched": fetched_from_workday,
+        "sibling_filled": sibling_filled,
         "tagged_from_cache": tagged_from_cache,
-        "tagged": fetched_from_workday,
+        "tagged": fetched_from_workday + sibling_filled,
         "closed_by_detail": 0,
         "closed_stale": len(closed_stale),
         "errors": 0,
@@ -671,6 +831,11 @@ async def enrich_state(
                     stats["tagged"] += 1
                 else:
                     stats["errors"] += 1
+
+    if selected_details and stats["fetched"] > fetched_from_workday:
+        extra_siblings = _fill_workday_siblings(postings_state, out_cache, observed_at=now_ts)
+        stats["sibling_filled"] += extra_siblings
+        stats["tagged"] += extra_siblings
 
     # Prune cached descriptions for removed postings or postings closed longer than CACHE_RETENTION_DAYS.
     retention_cutoff = timedelta(days=CACHE_RETENTION_DAYS)

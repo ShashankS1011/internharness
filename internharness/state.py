@@ -176,6 +176,7 @@ def apply_poll(
                 if reopened or lhash != rec.get("listing_hash"):
                     rec.pop("detail_attempts", None)
                     rec.pop("last_detail_attempt_at", None)
+                    rec.pop("description_source", None)
                 rec.update(
                     posting=row_copy,
                     last_seen_at=observed_at,

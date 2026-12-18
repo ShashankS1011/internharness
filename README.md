@@ -94,6 +94,14 @@ python -m pytest --fail-on-skip
 node --test site/lib.test.mjs
 ```
 
+## Public feed schema
+
+`site/feed/v1.json` and `site/feed/new_today.json` publish normalized postings with required fields `id`, `company`, `title`, `location`, `url`, `ats`, `first_seen_at`, `first_seen_exact`, `ats_published_at`, `term_guess`, `role_family`, `us_flag`, `tags`, and `tag_status`.
+
+Postings may also carry one optional field:
+
+- `description_source` (optional string): provenance of the description text used for tagging and local analysis. Values are `"cxs"` (Workday CXS detail endpoint), `"jsonld"` (public job page JSON-LD fallback), or `"sibling:<posting_id>"` (shared from a near-duplicate posting with the same normalized title on the same Workday tenant board until replaced by the posting's own text).
+
 ## Report a wrong tag
 
 Click any tag chip on a posting card to inspect its verbatim quote, then click **Report this tag** (or **Report wrong tag** at the bottom of the card). That opens a pre-filled GitHub issue with the posting ID, URL, tag name, and current value.

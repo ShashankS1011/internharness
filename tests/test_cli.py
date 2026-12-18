@@ -278,7 +278,13 @@ def test_workday_merge_enrich_handoff_queues_tags_and_guards_closure(tmp_path, m
     wd_board = "workday:acme/wd5/careers"
     wd_host = "https://acme.wd5.myworkdayjobs.com"
     open_job, gone_job, seen_job, changed_job = [
-        dict(POSTING, id=f"{wd_board}:{key}", ats="workday", url=f"{wd_host}/Careers/job/{key}")
+        dict(
+            POSTING,
+            id=f"{wd_board}:{key}",
+            ats="workday",
+            title=f"Summer 2027 {key.title()} Engineering Internship",
+            url=f"{wd_host}/Careers/job/{key}",
+        )
         for key in ("open", "gone", "seen", "changed")
     ]
 
@@ -297,9 +303,10 @@ def test_workday_merge_enrich_handoff_queues_tags_and_guards_closure(tmp_path, m
     write_shard("2026-12-17T07:30:00.000000Z", [open_job, gone_job, seen_job, changed_job])
     assert cli.main(merge_args) == cli.main(enrich_args) == 0
     queued = json.loads(backlog.read_text())
-    assert [row["id"] for row in queued] == [job["id"] for job in (open_job, changed_job, gone_job, seen_job)]
-    assert queued[0] == {"id": open_job["id"], "url": f"{wd_host}/wday/cxs/acme/Careers/job/open",
-                         "listing_hash": listing_hash(open_job)}
+    assert [row["id"] for row in queued] == [job["id"] for job in (changed_job, gone_job, open_job, seen_job)]
+    open_entry = next(row for row in queued if row["id"] == open_job["id"])
+    assert open_entry == {"id": open_job["id"], "url": f"{wd_host}/wday/cxs/acme/Careers/job/open",
+                          "listing_hash": listing_hash(open_job)}
     prior = json.loads(state.read_text())
     # A legacy closure-check timestamp must never block a matching description.
     prior["postings"][open_job["id"]]["detail_checked_at"] = "2026-12-17T09:00:00Z"
@@ -336,7 +343,7 @@ def test_workday_merge_enrich_handoff_queues_tags_and_guards_closure(tmp_path, m
     assert calls == ["https://boards-api.greenhouse.io/v1/boards/geniussports/jobs?content=true"]
 
 
-def test_workday_backlog_caps_each_host_and_shard(monkeypatch):
+def test_workday_backlog_groups_duplicates_and_respects_bounds(monkeypatch):
     boards = [Board(f"tenant{i}", "workday", f"tenant{i}", "wd5", "Careers") for i in range(100)]
     same_shard = [board for board in boards if shard_index(board, 8) == 0][:6]
     other_shard = next(board for board in boards if shard_index(board, 8) != 0)
@@ -356,8 +363,6 @@ def test_workday_backlog_caps_each_host_and_shard(monkeypatch):
     ]
     state = apply_poll(empty_state(), rows, observed_at=observed)
     backlog = enrich.build_workday_backlog(state, {})
-    ids = [item["id"] for item in backlog]
-    assert len(ids) == 120
-    assert ids == sorted(ids)
-    assert sum(pid.startswith(other_shard.key + ":") for pid in ids) == 20
-    assert all(not pid.endswith(":20") for pid in ids)
+    assert len(backlog) == 7
+    assert all(item["sibling_count"] == 20 for item in backlog)
+    assert len(json.dumps(backlog, separators=(",", ":")).encode()) <= enrich.MAX_BACKLOG_BYTES

@@ -269,3 +269,27 @@ def test_retired_complete_board_closes_postings_after_stale_days():
     closed = close_stale_postings(state, observed_at="2026-12-22T12:00:00Z")
     assert closed == [ROW["id"]]
     assert state["postings"][ROW["id"]]["closed_at"] == "2026-12-22T12:00:00Z"
+
+
+def test_feed_optional_description_source_validation():
+    wd_board = "workday:acme/wd5/careers"
+    row_a = ROW | {"id": f"{wd_board}:R1", "ats": "workday", "url": "https://acme.wd5.myworkdayjobs.com/Careers/job/R1"}
+    row_b = ROW | {"id": f"{wd_board}:R2", "ats": "workday", "url": "https://acme.wd5.myworkdayjobs.com/Careers/job/R2"}
+    state = observe(empty_state(), "12:00:00", rows=[row_a, row_b], board=wd_board, ats="workday")
+    state["postings"][row_a["id"]]["description_source"] = "cxs"
+    state["postings"][row_b["id"]]["description_source"] = f"sibling:{row_a['id']}"
+
+    main, _ = build_feeds(state, [poll(True, board=wd_board, ats="workday")], generated_at="2026-12-16T12:00:00Z")
+    by_id = {r["id"]: r for r in main["postings"]}
+    assert by_id[row_a["id"]]["description_source"] == "cxs"
+    assert by_id[row_b["id"]]["description_source"] == f"sibling:{row_a['id']}"
+
+    # Cross-tenant sibling source must fail validation.
+    bad_cross = by_id[row_b["id"]] | {"description_source": "sibling:workday:other/wd5/careers:R1"}
+    with pytest.raises(ValueError, match="description_source"):
+        validate_feed(main | {"postings": [bad_cross]})
+
+    # Arbitrary string must fail validation.
+    bad_src = by_id[row_a["id"]] | {"description_source": "scraped"}
+    with pytest.raises(ValueError, match="description_source"):
+        validate_feed(main | {"postings": [bad_src]})

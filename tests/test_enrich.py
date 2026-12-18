@@ -275,28 +275,23 @@ def test_workday_backlog_rotates_failures_and_stops_after_five(tmp_path):
     )
     board = "workday:acme/wd5/careers"
     jobs = [
-        _posting(board, "workday", f"{i:02}", "Intern", f"https://acme.wd5.myworkdayjobs.com/Careers/job/{i}")
-        for i in range(21)
+        _posting(board, "workday", f"{i:02}", f"Engineering Role {i:02} Intern", f"https://acme.wd5.myworkdayjobs.com/Careers/job/{i}")
+        for i in range(4)
     ]
-    later = jobs[-1]["id"]
+    winner = jobs[-1]["id"]
     row = _poll_result(board, "workday", jobs, complete=False)
     state = apply_poll(empty_state(), [row], observed_at="2026-12-17T07:00:00Z")
     cache = {}
-    for tick in range(6):
+    for tick in range(5):
         backlog = build_workday_backlog(state, cache, registry_path=registry)
-        ids = [item["id"] for item in backlog]
-        if tick == 0:
-            assert len(ids) == 20 and later not in ids
-        if tick == 1:
-            assert ids[0] == later
         observed = f"2026-12-17T07:{tick + 1:02}:00Z"
         state = apply_poll(state, [row], observed_at=observed)
         details = {
             item["id"]: {"outcome": "failed", "observed_at": observed, "listing_hash": item["listing_hash"]}
             for item in backlog
         }
-        if later in details:
-            details[later].update(outcome="ok", text="Requires Python")
+        if tick == 1 and winner in details:
+            details[winner].update(outcome="ok", text="Requires Python")
         state, cache, _ = asyncio.run(
             enrich_state(state, cache, observed_at=observed, workday_details=details)
         )
@@ -305,7 +300,7 @@ def test_workday_backlog_rotates_failures_and_stops_after_five(tmp_path):
                 enrich_state(state, cache, observed_at=observed, workday_details=details)
             )
             assert replayed["postings"] == state["postings"]
-    assert set(cache) == {later}
+    assert set(cache) == {winner}
     for job in jobs[:-1]:
         rec = state["postings"][job["id"]]
         assert rec["detail_attempts"] == 5 and rec["closed_at"] is None
@@ -537,3 +532,178 @@ def test_scoped_workday_enrichment_prunes_and_retags_only_advanced_boards():
     assert output["postings"][stale["id"]]["closed_at"] == current
     assert set(new_cache) == {fresh["id"], orphan_ids[1]}
     assert summary["closed_stale"] == summary["tagged_from_cache"] == 1
+
+
+def test_workday_backlog_priority_order_newest_first_and_grouping(tmp_path):
+    registry = tmp_path / "registry.csv"
+    registry.write_text(
+        "company,ats,token/tenant+site,source,verified_ok\n"
+        "CVS,workday,cvshealth/wd1/cvs_health_careers,curated,true\n"
+        "Walmart,workday,walmart/wd504/walmartexternal,curated,true\n"
+    )
+    cvs = "workday:cvshealth/wd1/cvs_health_careers"
+    wm = "workday:walmart/wd504/walmartexternal"
+
+    other_new = {
+        **_posting(cvs, "workday", "P1", "Pharmacy Intern", f"https://cvshealth.wd1.myworkdayjobs.com/cvs_health_careers/job/P1"),
+        "role_family": "Other",
+        "ats_published_at": "2026-12-17",
+    }
+    other_dup = {
+        **_posting(cvs, "workday", "P2", "Pharmacy Intern - Store 1042", f"https://cvshealth.wd1.myworkdayjobs.com/cvs_health_careers/job/P2"),
+        "role_family": "Other",
+        "ats_published_at": "2026-12-15",
+    }
+    cs_old = {
+        **_posting(cvs, "workday", "S1", "Software Engineering Intern", f"https://cvshealth.wd1.myworkdayjobs.com/cvs_health_careers/job/S1"),
+        "role_family": "CS",
+        "ats_published_at": "2026-12-10",
+    }
+    ai_new = {
+        **_posting(wm, "workday", "A1", "Machine Learning Intern", f"https://walmart.wd504.myworkdayjobs.com/walmartexternal/job/A1"),
+        "role_family": "AI/ML",
+        "ats_published_at": "2026-12-16",
+    }
+    wm_pharm = {
+        **_posting(wm, "workday", "WP1", "Pharmacy Intern", f"https://walmart.wd504.myworkdayjobs.com/walmartexternal/job/WP1"),
+        "role_family": "Other",
+        "ats_published_at": "2026-12-16",
+    }
+
+    state = apply_poll(
+        empty_state(),
+        [
+            _poll_result(cvs, "workday", [other_new, other_dup, cs_old], complete=False),
+            _poll_result(wm, "workday", [ai_new, wm_pharm], complete=False),
+        ],
+        observed_at="2026-12-17T10:00:00Z",
+    )
+    backlog = build_workday_backlog(state, {}, registry_path=registry)
+    ids = [item["id"] for item in backlog]
+
+    # Target families first, newest first (AI/ML 12-16, CS 12-10), then Other newest first (CVS 12-17, WM 12-16).
+    # CVS Pharmacy Intern + Store 1042 collapse to 1 entry with sibling_count=1; Walmart Pharmacy Intern stays separate.
+    assert ids == [ai_new["id"], cs_old["id"], other_new["id"], wm_pharm["id"]]
+    assert backlog[2]["sibling_count"] == 1
+    assert "sibling_count" not in backlog[3]
+
+
+def test_workday_sibling_fill_isolation_and_low_priority_upgrade_round_robin(tmp_path):
+    registry = tmp_path / "registry.csv"
+    registry.write_text(
+        "company,ats,token/tenant+site,source,verified_ok\n"
+        "Walmart,workday,walmart/wd504/walmartexternal,curated,true\n"
+        "CVS,workday,cvshealth/wd1/cvs_health_careers,curated,true\n"
+    )
+    wm = "workday:walmart/wd504/walmartexternal"
+    cvs = "workday:cvshealth/wd1/cvs_health_careers"
+
+    # Two distinct near-duplicate groups on Walmart + same title on CVS (different tenant).
+    wm_a = [
+        {
+            **_posting(wm, "workday", f"A{i}", title, f"https://walmart.wd504.myworkdayjobs.com/walmartexternal/job/A{i}"),
+            "role_family": "Other",
+            "ats_published_at": f"2026-12-{17 - i:02}",
+        }
+        for i, title in enumerate([
+            "Pharmacy Pre-Grad Intern - WM",
+            "(USA) Pharmacy Pre-Grad Intern - WM #1234",
+            "(USA) Pharmacy Pre-Grad Intern - WM #5678",
+        ])
+    ]
+    wm_b = [
+        {
+            **_posting(wm, "workday", f"B{i}", title, f"https://walmart.wd504.myworkdayjobs.com/walmartexternal/job/B{i}"),
+            "role_family": "Other",
+            "ats_published_at": f"2026-12-{16 - i:02}",
+        }
+        for i, title in enumerate([
+            "Pharmacy Grad Intern (Hrly)",
+            "(USA) Pharmacy Grad Intern (hourly)",
+        ])
+    ]
+    cvs_same = {
+        **_posting(cvs, "workday", "C0", "Pharmacy Pre-Grad Intern - WM", f"https://cvshealth.wd1.myworkdayjobs.com/cvs_health_careers/job/C0"),
+        "role_family": "Other",
+        "ats_published_at": "2026-12-10",
+    }
+
+    obs1 = "2026-12-17T10:00:00Z"
+    state = apply_poll(
+        empty_state(),
+        [
+            _poll_result(wm, "workday", wm_a + wm_b, complete=False),
+            _poll_result(cvs, "workday", [cvs_same], complete=False),
+        ],
+        observed_at=obs1,
+    )
+
+    # Fetch representatives A0 and B0 on Walmart; do NOT fetch CVS C0 yet.
+    details = {
+        wm_a[0]["id"]: {
+            "outcome": "ok",
+            "text": "Walmart Pre-Grad Pharmacy Intern. No sponsorship is available.",
+            "source": "cxs",
+            "observed_at": obs1,
+            "listing_hash": state["postings"][wm_a[0]["id"]]["listing_hash"],
+        },
+        wm_b[0]["id"]: {
+            "outcome": "ok",
+            "text": "Walmart Grad Pharmacy Intern.",
+            "source": "jsonld",
+            "observed_at": obs1,
+            "listing_hash": state["postings"][wm_b[0]["id"]]["listing_hash"],
+        },
+    }
+    state, cache, summary = asyncio.run(
+        enrich_state(state, {}, observed_at=obs1, workday_details=details, registry_path=registry)
+    )
+    assert summary["fetched"] == 2
+    assert summary["sibling_filled"] == 3
+
+    # A1, A2 got A0's text; B1 got B0's text; CVS C0 (different tenant!) stayed missing!
+    assert state["postings"][wm_a[0]["id"]]["description_source"] == "cxs"
+    assert state["postings"][wm_a[1]["id"]]["description_source"] == f"sibling:{wm_a[0]['id']}"
+    assert state["postings"][wm_a[2]["id"]]["description_source"] == f"sibling:{wm_a[0]['id']}"
+    assert cache[wm_a[1]["id"]]["text"] == "Walmart Pre-Grad Pharmacy Intern. No sponsorship is available."
+    assert state["postings"][wm_a[1]["id"]]["tags"]["sponsorship"]["v"] == "not_offered"
+
+    assert state["postings"][wm_b[0]["id"]]["description_source"] == "jsonld"
+    assert state["postings"][wm_b[1]["id"]]["description_source"] == f"sibling:{wm_b[0]['id']}"
+    assert cache[wm_b[1]["id"]]["text"] == "Walmart Grad Pharmacy Intern."
+
+    assert cvs_same["id"] not in cache
+    assert "description_source" not in state["postings"][cvs_same["id"]]
+
+    # Next backlog puts missing CVS C0 FIRST, then low-priority upgrades on Walmart round-robin across titles (A1, B1, A2)!
+    next_backlog = build_workday_backlog(state, cache, registry_path=registry)
+    assert [item["id"] for item in next_backlog] == [
+        cvs_same["id"],
+        wm_a[1]["id"],
+        wm_b[1]["id"],
+        wm_a[2]["id"],
+    ]
+
+    # When A1's own text is later fetched, it replaces sibling text and leaves the upgrade queue.
+    obs2 = "2026-12-17T10:30:00Z"
+    state = apply_poll(
+        state,
+        [_poll_result(wm, "workday", wm_a + wm_b, complete=False)],
+        observed_at=obs2,
+    )
+    upgrade_details = {
+        wm_a[1]["id"]: {
+            "outcome": "ok",
+            "text": "Store #1234 specific pharmacy description.",
+            "source": "cxs",
+            "observed_at": obs2,
+            "listing_hash": state["postings"][wm_a[1]["id"]]["listing_hash"],
+        },
+    }
+    state, cache, _ = asyncio.run(
+        enrich_state(state, cache, observed_at=obs2, workday_details=upgrade_details, registry_path=registry)
+    )
+    assert state["postings"][wm_a[1]["id"]]["description_source"] == "cxs"
+    assert cache[wm_a[1]["id"]]["text"] == "Store #1234 specific pharmacy description."
+    final_backlog = build_workday_backlog(state, cache, registry_path=registry)
+    assert wm_a[1]["id"] not in [item["id"] for item in final_backlog]

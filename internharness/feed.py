@@ -5,6 +5,7 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from .registry import ATS
+from .workday_details import valid_description_source
 from .tags import (
     CITIZENSHIP_VALUES,
     DEGREE_VALUES,
@@ -22,6 +23,7 @@ RECORD_FIELDS = {
     "first_seen_exact", "ats_published_at", "term_guess", "role_family",
     "us_flag", "tags", "tag_status",
 }
+OPTIONAL_RECORD_FIELDS = {"description_source"}
 META_FIELDS = {"generated_at", "boards_ok", "boards_total"}
 TAG_KEY_SET = frozenset(TAG_KEYS)
 TAG_ENTRY_FIELDS = frozenset({"v", "src", "ev"})
@@ -104,7 +106,7 @@ def validate_feed(feed):
     if not isinstance(feed["postings"], list):
         raise ValueError("postings must be a list")
     for row in feed["postings"]:
-        if not isinstance(row, dict) or set(row) != RECORD_FIELDS:
+        if not isinstance(row, dict) or not (RECORD_FIELDS <= set(row) <= (RECORD_FIELDS | OPTIONAL_RECORD_FIELDS)):
             raise ValueError("invalid posting keys")
         for key in ("id", "company", "title", "url", "ats", "first_seen_at", "role_family", "us_flag"):
             value = row[key]
@@ -127,6 +129,10 @@ def validate_feed(feed):
                 date.fromisoformat(published)
             else:
                 _aware_date(published)
+        if "description_source" in row and row["description_source"] is not None:
+            board_prefix = ":".join(row["id"].split(":", 2)[:2]) if row["id"].count(":") >= 2 else None
+            if not valid_description_source(row["description_source"], board=board_prefix):
+                raise ValueError(f"invalid description_source: {row['description_source']!r}")
     return True
 
 
@@ -171,6 +177,9 @@ def build_feeds(state, results, *, generated_at, meta_counts=None):
             "tags": tags,
             "tag_status": tag_status,
         }
+        desc_source = rec.get("description_source")
+        if isinstance(desc_source, str) and desc_source:
+            row["description_source"] = desc_source
         if _aware_date(row["first_seen_at"]) == day:
             daily_rows.append(row)
         if not rec.get("closed_at"):
