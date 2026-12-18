@@ -4,9 +4,11 @@ I built InternHarness to help you find roles, decide what to build next, and pre
 
 ## Install
 
-The local agent tools support macOS and Linux, including Linux under WSL. Use Python 3.11 or newer. Start in the InternHarness source checkout.
+The local agent tools support macOS and Linux, including Linux under WSL. Use Python 3.11 or newer.
 
 ```sh
+git clone https://github.com/arnoldokoye/internharness.git
+cd internharness
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install ".[agent]"
@@ -18,7 +20,7 @@ Choose a dedicated private local workspace outside Git checkouts, public or web-
 
 ## Set up your client
 
-I provide these workspace adapters. Each has the status **configuration documented** here.
+I provide these workspace adapters. I ran the full first session live with Claude Code 2.1.352 and Codex CLI 0.177.4 in December 2026. The other clients have the status **configuration documented**.
 
 | Client | Setup command | Start intake in the workspace |
 | --- | --- | --- |
