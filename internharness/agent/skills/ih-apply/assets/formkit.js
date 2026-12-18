@@ -162,11 +162,42 @@
 			return norm(el.value);
 		}
 
+		// A CSS selector that finds this control again, for clients that cannot run page
+		// scripts that edit the page and fill through their own locators instead.
+		function selectorFor(el) {
+			const quote = (v) => '"' + String(v).replace(/["\\]/g, "\\$&") + '"';
+			const unique = (sel) => {
+				try { return d.querySelectorAll(sel).length === 1; } catch { return false; }
+			};
+			const tag = el.tagName.toLowerCase();
+			if (el.id) {
+				const sel = /^[A-Za-z][\w-]*$/.test(el.id) ? "#" + el.id : `[id=${quote(el.id)}]`;
+				if (unique(sel)) return sel;
+			}
+			if (el.name && el.type !== "radio") {
+				const sel = `${tag}[name=${quote(el.name)}]`;
+				if (unique(sel)) return sel;
+			}
+			const parts = [];
+			for (let node = el; node && node.parentElement && parts.length < 8; node = node.parentElement) {
+				if (node !== el && node.id && /^[A-Za-z][\w-]*$/.test(node.id)) {
+					parts.unshift("#" + node.id);
+					break;
+				}
+				const same = node.parentElement.children.filter
+					? node.parentElement.children.filter((c) => c.tagName === node.tagName)
+					: [...node.parentElement.children].filter((c) => c.tagName === node.tagName);
+				parts.unshift(node.tagName.toLowerCase() + `:nth-of-type(${same.indexOf(node) + 1})`);
+			}
+			return parts.join(" > ");
+		}
+
 		function reg(spec) {
 			const id = "ih_" + registry.size;
 			registry.set(id, spec);
 			const { label, kind, required, options, section } = spec;
-			const out = { id, label, kind, required: !!required, value: readValue(spec) };
+			const out = { id, label, kind, required: !!required, value: readValue(spec), sel: selectorFor(spec.el) };
+			if (kind === "radio" && spec.radios?.length > 1) out.option_sels = spec.radios.map(selectorFor);
 			if (options?.length) out.options = options;
 			if (section) out.section = section;
 			return out;

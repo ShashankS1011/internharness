@@ -292,6 +292,12 @@ describe("formkit ATS fixture scanning, filling, and built-in refusals", () => {
     assert.equal(byLabel["First Name"].required, true);
     assert.equal(byLabel["Authorized to work in the US"].kind, "combobox");
     assert.equal(byLabel["Resume/CV"].kind, "file");
+    // Each field carries a selector that finds the same control again (for locator-based clients).
+    assert.equal(byLabel["First Name"].sel, "#first_name");
+    assert.equal(byLabel["Authorized to work in the US"].sel, "#auth_combo");
+    for (const field of scanned.fields) {
+      assert.equal(doc.querySelectorAll(field.sel).length, 1, field.label);
+    }
 
     const res = await kit.fill([
       { id: byLabel["First Name"].id, value: "Jane", reason: null },
