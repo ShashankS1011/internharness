@@ -270,15 +270,29 @@ CATEGORY_MEMBERS["quantitative"] = CATEGORY_MEMBERS["stem"] | {"analytics", "eco
 DEGREE_PATTERN = re.compile(
     r"(?<!\w)(?:(?P<phd>ph\.?\s*d\.?|doctor(?:al|ate))"
     r"|(?P<masters>master(?:['’]?s)?|(?-i:M\.?S\.?C?\.?|MBA|MTech)|m\.\s*sc\.)"
-    r"|(?P<bachelors>bachelor(?:['’]?s)?|undergrad(?:uate)?|4[- ]year\s+degree|(?-i:B\.?S\.?C?\.?|B\.?A\.?))"
-    r"|(?P<graduate>post[- ]?graduate|graduate[- ]level|graduate\s+(?:students?|programs?|curriculum|degrees?)))"
+    r"|(?P<bachelors>bachelor(?:['’]?s)?|undergrad(?:uate)?s?|4[- ]year\s+degree|(?-i:B\.?S\.?C?\.?|B\.?A\.?))"
+    r"|(?P<graduate>post[- ]?graduate|graduate[- ]level|graduate\s+(?:students?|programs?|curriculum|degrees?|school)))"
     r"(?!\w)", re.I,
 )
 DEGREE_CUE = re.compile(
     r"\b(?:pursu(?:ing|it\s+of)|enroll(?:ed|ment)|obtain(?:ing)?|working\s+toward|working\s+on|"
     r"completing|studying|student(?:s)?\b|candidat(?:e|es)\s+(?:in|for)|"
-    r"degree(?:\s+(?:level|program))?\b|(?:last|final)\s+year|graduate[- ]level|required|mandatory|"
+    r"degree(?:\s+(?:level|program))?\b|(?:last|final)\s+year|graduate[- ]level|graduate\s+school|required|mandatory|"
     r"education\s*:|school\s+year\s*:|education\s+level\s*:|minimum|requires?|qualifications?)\b", re.I,
+)
+DEGREE_CONSIDERATION = re.compile(
+    r"\b(?P<exceptional>(?:exceptional|strong|selected|qualified|advanced)\s+)?"
+    r"(?P<level>(?:undergrad(?:uate)?s?|bachelor(?:['’]?s)?|master(?:['’]?s)?|doctoral|ph\.?d\.?)"
+    r"(?:\s+(?:degree\s+)?(?:students?|candidates?|applicants?))?)"
+    r"(?P<condition>\s+(?:with|who|if|provided|having)\b[^().;\n]{0,110}?)?\s+"
+    r"(?P<route>(?:may|will|might|could|can)\s+(?:also\s+)?(?:be\s+(?:considered|accepted|admitted)|apply|qualify)"
+    r"|(?:are|is)\s+(?:also\s+)?(?:welcome(?:\s+to\s+apply)?|eligible))\b",
+    re.I,
+)
+UNIVERSITY_YEAR_ROUTE = re.compile(
+    r"\b(?:(?:first|second|third|fourth|[1-4](?:st|nd|rd|th))[- ]year\s+of\s+(?:a\s+)?"
+    r"(?:university|college)|(?:university|college)\s+(?:coursework|studies)\b[^.\n]{0,30}"
+    r"\b(?:year|years)\b)", re.I,
 )
 DEGREE_STUDENT = re.compile(
     r"^(?:\W|\b(?:must|be|a|an|current(?:ly)?|enrolled|pursuing|actively|academic|candidate|"
@@ -371,7 +385,9 @@ SPONSORSHIP_ALLOWED = re.compile(
     r"(?:offer|provide|will|can)\s+(?:visa\s+|immigration\s+)?sponsor(?:ship)?\b)", re.I,
 )
 SPONSORSHIP_DENIAL = re.compile(
-    r"\b(?:(?:sponsorship(?:\s+for\s+[^.\n]{0,45})?\s+(?:(?:is|will\s+be|are)\s+)?)"
+    r"\b(?:(?:visa\s+|immigration\s+|employment\s+)?sponsorship\s*:\s*(?:not\s+available|unavailable|no)"
+    r"(?=\s*(?:[.!?;]|$))"
+    r"|(?:sponsorship(?:\s+for\s+[^.\n]{0,45})?\s+(?:(?:is|will\s+be|are)\s+)?)"
     r"not\s+(?:available|offered|provided|eligible|supported|considered)"
     r"|sponsorship\s+will\s+not\s+be\s+(?:provided|offered|considered|available)"
     r"|(?:unable|cannot|will\s+not|do(?:es)?\s+not)\s+(?:to\s+)?(?:provide\s+|offer\s+|support\s+)?"
@@ -513,11 +529,13 @@ RESTRICTION_HEADING = re.compile(
     r"|eligibility(?:\s+requirements?)?|(?:internship|program)\s+eligibility"
     r"|qualifications\s*(?:&|and)\s*experience|qualifications\s+you\s+must\s+have"
     r"|what\s+you(?:['’]ll|\s+will)?\s+need\s+to\s+have(?:\s+for\s+the\s+role)?"
+    r"|(?:what|which)\s+(?:are\s+the\s+)?(?:requirements|qualifications)\s+(?:that\s+)?"
+    r"(?:you\s+must\s+meet|must\s+you\s+meet)[?]?"
     r"|minimum\s+education\s+and\s+experience\s+requirements"
     r"|(?:required|minimum)\s*(?:\(all\s+projects\))"
     r"|(?:qualifications|requirements)\s+(?:we\s+)?(?:prefer|desire))\s*:?\s*$", re.I,
 )
-ROLE_SCOPE = re.compile(r"^(?:project|track|role|team)\s*:\s*|\b(?:for|on)\s+this\s+specific\s+(?:role|project|position)\b", re.I)
+ROLE_SCOPE = re.compile(r"^(?:project|track|role|team)\s*:\s*", re.I)
 SECTION_RESET = re.compile(
     r"^(?:please\s+note\b|security\s+clearance\b|all\s+(?:candidates|applicants)\s+must\b|"
     r"equal\s+opportunity\b|(?:general\s+)?compensation\b|application\s+deadline\b|"
@@ -654,10 +672,12 @@ def _top_level_alternatives(text):
 def _untyped_academic_route(text):
     branches = _top_level_alternatives(text)
     return len(branches) > 1 and any(
-        not DEGREE_PATTERN.search(branch) and re.search(
-            r"\b(?:(?:enrolled|enrollment)\s+in|pursuing|pursuit\s+of|"
-            r"studying|earning|(?:be\s+)?a\s+student\s+in)\s+(?:an?\s+|the\s+)?"
-            r"(?!(?:and|or|with|after|before)\b)[\w-]+", branch, re.I,
+        not DEGREE_PATTERN.search(branch) and (
+            UNIVERSITY_YEAR_ROUTE.search(branch) or re.search(
+                r"\b(?:(?:enrolled|enrollment)\s+in|pursuing|pursuit\s+of|"
+                r"studying|earning|(?:be\s+)?a\s+student\s+in)\s+(?:an?\s+|the\s+)?"
+                r"(?!(?:and|or|with|after|before)\b)[\w-]+", branch, re.I,
+            )
         ) for branch in branches
     )
 
@@ -667,15 +687,27 @@ def _extract_academic(clause):
     if clause.mode in {"optional", "waived"}:
         return []
     result = []
-    degree_hits = list(DEGREE_PATTERN.finditer(text))
-    cue = DEGREE_CUE.search(text)
+    options = list(DEGREE_CONSIDERATION.finditer(text))
+    degree_text = DEGREE_CONSIDERATION.sub("", text)
+    for option in options:
+        levels = _degree_levels(option["level"])
+        candidate = Clause(option[0], clause.section)
+        item = _rule("degree", candidate, allowed=levels, option_only=True)
+        if clause.mode == "conditional":
+            item["authority"] = "conditional"
+            item["quote"] = text[:320]
+        elif option["exceptional"] or option["condition"] or "considered" in option["route"].casefold():
+            item["authority"] = "conditional"
+        result.append(item)
+    degree_hits = list(DEGREE_PATTERN.finditer(degree_text))
+    cue = DEGREE_CUE.search(degree_text)
     degree_context = not re.search(
         r"\b(?:degree\s+candidacy|hourly\s+(?:pay|wage)|salary\b|compensation|graduate[- ]level\s+coursework)\b",
         text, re.I,
     )
     if degree_hits and cue and degree_context:
         first = degree_hits[0]
-        head = text[:first.start()]
+        head = degree_text[:first.start()]
         # Coursework, salary levels and staff biographies contain degree
         # words without making them requirements for applicants.
         candidate = (
@@ -693,13 +725,16 @@ def _extract_academic(clause):
         ):
             # Include degree choices before the field or elsewhere as
             # explicit routes, but exclude e.g. unrelated named staff.
-            exam = EXAMPLE.search(text)
-            degree_head = text[:exam.start()] if exam else text
-            result.append(_rule("degree", clause, allowed=_degree_levels(degree_head), alternative=bool(
-                OPEN_ALTERNATIVE.search(text) or _untyped_academic_route(text) or re.search(
-                    r"\b(?:or\s+be\s+a\s+recent\s+graduate|or\s+other\s+qualifications)\b", text, re.I
+            exam = EXAMPLE.search(degree_text)
+            degree_head = degree_text[:exam.start()] if exam else degree_text
+            main = _rule("degree", Clause(degree_text, clause.section),
+                         allowed=_degree_levels(degree_head), alternative=bool(
+                OPEN_ALTERNATIVE.search(degree_text) or _untyped_academic_route(degree_text) or re.search(
+                    r"\b(?:or\s+be\s+a\s+recent\s+graduate|or\s+other\s+qualifications)\b", degree_text, re.I
                 )
-            )))
+            ))
+            main["quote"] = text[:320]
+            result.append(main)
     subject = _academic_subject(clause)
     if subject:
         examples = EXAMPLE.search(subject)
@@ -1104,7 +1139,7 @@ def extract_restrictions(posting: dict, description_text: str | None) -> list[di
     seen = set()
     unique = []
     for item in result:
-        key = item["type"], item["quote"]
+        key = item["type"], item["quote"], item["value"].get("option_only", False)
         if key not in seen:
             seen.add(key)
             unique.append(item)
@@ -1173,6 +1208,8 @@ def _location_outcome(value, profile):
         if value.get("commute"):
             return "unknown", "Verify whether the applicant lives within commuting distance."
         return "passes", "Applicant country matches the posting work location."
+    if kind == "residency" and not state:
+        return "unknown", "Applicant state is not specified. Verify current residency."
     if state and state not in states:
         if kind == "residency" and value.get("commute"):
             distant = (
@@ -1331,6 +1368,8 @@ def evaluate_restrictions(row: dict, restrictions: list[dict], eligibility: dict
             continue
         gate = item["type"]
         value = item["value"]
+        if gate == "degree" and value.get("option_only") and eligibility.get("degree") not in value["allowed"]:
+            continue
         if gate == "location" and value["kind"] == "field" and not (eligibility.get("location") or eligibility.get("relocate")):
             continue
         outcome, reason = _outcome(gate, value, eligibility)

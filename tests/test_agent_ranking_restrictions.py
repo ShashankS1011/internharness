@@ -529,3 +529,53 @@ def test_onsite_prose_uses_location_field_without_reading_words_as_country_codes
     )
     assert any(c["gate"] == "location" and c["outcome"] == "passes" for c in checks)
     assert all(c["outcome"] != "conflict" for c in checks)
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("A PhD program is the standard route (strong bachelor's candidates with lab work may be considered).", "unknown"),
+    ("A master's degree is required. Undergraduates who can show independent research can also be considered.", "unknown"),
+    ("Currently pursuing a PhD. Bachelor's students are also eligible.", "passes"),
+    ("Currently pursuing a PhD. If the grant is approved, bachelor's students may also apply.", "unknown"),
+    ("Current enrollment in a master's program or completion of the third year of college is required.", "unknown"),
+    ("Qualifications\nFourth year of college completed or first year of graduate school completed.", "unknown"),
+    ("Applicants must currently be enrolled in a master's or PhD program. Undergraduates are not eligible.", "conflict"),
+    ("Applicants need the first year of a master's degree or two years of doctoral study.", "conflict"),
+])
+def test_degree_routes_preserve_conditional_and_untyped_branches(text, expected):
+    checks = scoped_checks(text, {"degree": "bachelors"})
+    degree = next(c for c in checks if c["gate"] == "degree")
+    assert degree["outcome"] == expected
+    assert degree["quote"] in text
+
+
+@pytest.mark.parametrize("heading", [
+    "What are the requirements you must meet?",
+    "Which qualifications must you meet?",
+])
+def test_required_eligibility_heading_resets_preferred_scope(heading):
+    text = f"Preferred: SQL experience is a plus.\n\n{heading}\n\nGraduation date from March 2028 to July 2029."
+    checks = scoped_checks(text, {"graduation": "2027-11"})
+    assert any(c["gate"] == "grad_window" and c["outcome"] == "conflict" for c in checks)
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Visa sponsorship: unavailable.", "conflict"),
+    ("Employment Sponsorship: No", "conflict"),
+    ("Sponsorship: Not Available", "conflict"),
+    ("Sponsorship: Not available for H-1B applicants", "unknown"),
+    ("Sponsorship: unavailable for this specific position.", "unknown"),
+])
+def test_structured_sponsorship_field_respects_denial_scope(text, expected):
+    checks = scoped_checks(text, {"needs_sponsorship": True})
+    assert next(c["outcome"] for c in checks if c["gate"] == "needs_sponsorship") == expected
+
+
+@pytest.mark.parametrize(("state", "outcome"), [
+    (None, "unknown"),
+    ("OR", "passes"),
+    ("NM", "conflict"),
+])
+def test_eligibility_requires_verified_current_state_for_residency(state, outcome):
+    profile = {"location": {"country": "US", "state": state}, "relocate": "us"}
+    checks = scoped_checks("Applicants must already reside in Oregon.", profile)
+    assert next(c["outcome"] for c in checks if c["gate"] == "location") == outcome
