@@ -19,7 +19,7 @@ from .demand import safe_url
 from .eligibility import validate_eligibility
 from .fetch_details import load_local_description
 from .matching import _eligibility
-from .restrictions import extract_restrictions
+from .restrictions import MONTH_PAT, MONTHS, SEASON_PAT, extract_restrictions
 from .workflow import posting_for
 
 KNOWN_ATS = (
@@ -47,6 +47,14 @@ MONTH_NAMES = (
     "", "January", "February", "March", "April", "May", "June",
     "July", "August", "September", "October", "November", "December",
 )
+GRAD_SEASONS = {
+    "spring": (1, 5),
+    "summer": (6, 8),
+    "fall": (9, 12),
+    "autumn": (9, 12),
+    # The named year contains January and February.
+    "winter": (0, 2),
+}
 
 US_STATES = {
     "al": "Alabama", "ak": "Alaska", "az": "Arizona", "ar": "Arkansas", "ca": "California",
@@ -245,6 +253,21 @@ GRAD_MONTH_RE = re.compile(
 )
 GRAD_DATE_RE = re.compile(
     r"\b(?:(?:expected\s+|anticipated\s+)?graduation(?:\s+date)?|expected\s+grad(?:uation)?)\b",
+    re.IGNORECASE,
+)
+GRAD_WINDOW_PROMPT_RE = re.compile(
+    r"^(?:(?:will|would|do|are)\s+you\s+(?:(?:be|expect\s+to|plan\s+to|"
+    r"expected\s+to|on\s+track\s+to)\s+)?graduat(?:e|ing)"
+    r"|(?:(?:will|would|is|does)\s+your\s+)?(?:expected\s+|anticipated\s+)?"
+    r"graduation\s+date(?:\s+(?:be|fall))?(?=\s*:?\s+(?:between|from|in|during)\b))\b",
+    re.IGNORECASE,
+)
+GRAD_PERIOD = rf"(?:{MONTH_PAT}|{SEASON_PAT})"
+GRAD_WINDOW_RE = re.compile(
+    rf"^\s*:?\s*(?:(?P<intro>between|from|in|during)\s+)?"
+    rf"(?:(?P<start_period>{GRAD_PERIOD})\.?(?:\s+(?P<start_year>\d{{4}}))?|(?P<first_year>\d{{4}}))"
+    rf"\s*(?P<join>[-–—]|\b(?:and|to|through|until)\b)\s*"
+    rf"(?:(?P<end_period>{GRAD_PERIOD})\.?\s+)?(?P<end_year>\d{{4}})\s*[?*]*$",
     re.IGNORECASE,
 )
 GPA_RE = re.compile(r"\b(?:gpa|grade\s+point\s+average)\b", re.IGNORECASE)
@@ -509,6 +532,30 @@ def _match_yes_no(want_yes: bool, options: list[str]) -> str | None:
     return None
 
 
+def _graduation_period(year: int, period: str) -> tuple[int, int]:
+    month = MONTHS.get(period)
+    if month:
+        return year * 12 + month, year * 12 + month
+    first, last = GRAD_SEASONS.get(period, (1, 12))
+    return year * 12 + first, year * 12 + last
+
+
+def _graduation_window_answer(window: str, graduation: str | None, options: list[str]) -> str | None:
+    if not graduation or (options and {_norm_key(option) for option in options} != {"yes", "no"}):
+        return None
+    match = GRAD_WINDOW_RE.fullmatch(window.casefold())
+    if not match or (match["join"] == "and" and match["intro"] != "between"):
+        return None
+    # In "January–May 2027", the year applies to both months.
+    start_year = int(match["start_year"] or match["first_year"] or match["end_year"])
+    start, _ = _graduation_period(start_year, match["start_period"] or "")
+    _, end = _graduation_period(int(match["end_year"]), match["end_period"] or "")
+    if start > end:
+        return None
+    year, month = map(int, graduation.split("-"))
+    return _match_yes_no(start <= year * 12 + month <= end, options)
+
+
 def _eeo_answer(fid: str, choice: str, options: list[str]) -> dict:
     choice_key = _norm_key(choice)
     is_decline = choice_key in EEO_DECLINE_KEYS
@@ -748,6 +795,11 @@ def _answer_field(field: dict, details: dict, drafts: list[dict[str, str]], comp
             return nope("ask_student")
         matched = _match_yes_no(False, options)
         return ok(matched) if matched is not None else nope("ask_student")
+
+    grad_window = GRAD_WINDOW_PROMPT_RE.match(label)
+    if grad_window:
+        matched = _graduation_window_answer(label[grad_window.end():], details.get("graduation"), options)
+        return ok(matched) if matched is not None else nope("unknown")
 
     # 9. Essays / Cover letter / Textareas
     if kind == "textarea" or ESSAY_RE.search(label):

@@ -560,6 +560,7 @@ def test_education_end_date_uses_graduation(greenhouse_application, source):
         {"id": "end_month", "label": "End date month", "kind": "combobox"},
         {"id": "end_year", "label": "End date year", "kind": "combobox"},
         {"id": "grad_date", "label": "Graduation date", "kind": "month"},
+        {"id": "grad_date_colon", "label": "Graduation date:", "kind": "month"},
         {"id": "grad_month", "label": "Expected graduation month", "kind": "select", "options": ["April", "May"]},
         {"id": "grad_year", "label": "Expected graduation year", "kind": "text"},
         {"id": "start_month", "label": "Start date month", "kind": "combobox"},
@@ -567,10 +568,36 @@ def test_education_end_date_uses_graduation(greenhouse_application, source):
     ]
     answers = _by_id(prepare_apply(store, snap, POSTING_ID, fields=fields))
     assert {key: answer["value"] for key, answer in answers.items()} == {
-        "end_month": "May", "end_year": "2027", "grad_date": "2027-05",
+        "end_month": "May", "end_year": "2027", "grad_date": "2027-05", "grad_date_colon": "2027-05",
         "grad_month": "May", "grad_year": "2027", "start_month": None, "start_year": None,
     }
     assert answers["start_month"]["reason"] == answers["start_year"]["reason"] == "ask_student"
+
+
+@pytest.mark.parametrize(("label", "graduation", "options", "expected"), [
+    ("Will you graduate from January 2028-Summer 2028?", "2027-05", ["Yes", "No"], "No"),
+    ("Will you graduate from January 2028-Summer 2028?", "2028-08", [], "Yes"),
+    ("Will you graduate from January 2028-Summer 2028?", "2028-09", ["Yes", "No"], "No"),
+    ("Will you graduate between Spring 2027 and Fall 2027?", "2027-01", ["Yes", "No"], "Yes"),
+    ("Will you graduate between Spring 2027 and Fall 2027?", "2027-12", ["Yes", "No"], "Yes"),
+    ("Will you graduate from Winter 2028 to February 2028?", "2027-12", ["Yes", "No"], "Yes"),
+    ("Will you graduate from Jan–May 2027?", "2027-05", [], "Yes"),
+    ("Will you graduate from 2027 through 2028?", "2028-12", ["YES", "NO"], "YES"),
+    ("Will you graduate from August 2028 to January 2028?", "2028-05", ["Yes", "No"], None),
+    ("Will your graduation date be between next spring and summer?", "2027-05", [], None),
+    ("Will you graduate from January 2028-Summer 2028?", "2028-05", ["Maybe", "Unsure"], None),
+    ("Will you graduate from January 2028-Summer 2028?", None, ["Yes", "No"], None),
+])
+def test_graduation_window_answers(greenhouse_application, label, graduation, options, expected):
+    store, snap, _ = greenhouse_application
+    if graduation:
+        store.update("profile", {"eligibility": {"graduation": graduation}})
+    fields = [{"id": "window", "label": label, "kind": "select", "options": options}]
+    answer = prepare_apply(store, snap, POSTING_ID, fields=fields)["answers"][0]
+    if expected is None:
+        assert answer == {"id": "window", "value": None, "reason": "unknown"}
+    else:
+        assert answer == {"id": "window", "value": expected}
 
 
 # ---------------------------------------------------------------------------
