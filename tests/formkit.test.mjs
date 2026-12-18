@@ -189,6 +189,7 @@ describe("formkit pure helpers and refusals", () => {
       "Electronic signature",
       "Candidate AI Usage Attestation",
       "AI-use pledge",
+      "Applicant attestation",
     ]) {
       assert.equal(IH.isRefusedCheckbox(lbl), true, `Expected refused checkbox: ${lbl}`);
       assert.equal(IH.isRefusedField("checkbox", lbl), "refused_consent");
@@ -325,8 +326,8 @@ describe("formkit ATS fixture scanning, filling, and built-in refusals", () => {
     const selectedChip = el("div", { "data-automation-id": "selectedItem" }, [
       el("div", { role: "option", "aria-label": "Old Chip, press delete to clear value", text: "Old Chip" }),
     ]);
-    const optNo = el("div", { role: "option", text: "No", offsetParent: null });
-    const optYes = el("div", { role: "option", text: "Yes", offsetParent: null });
+    const optNo = el("div", { "data-automation-id": "promptOption", text: "No", offsetParent: null });
+    const optYes = el("div", { "data-automation-id": "promptOption", text: "Yes", offsetParent: null });
     const lbBtn = el("button", {
       "aria-haspopup": "listbox", text: "Select One",
       onClick() { optNo.offsetParent = {}; optYes.offsetParent = {}; },
@@ -483,6 +484,148 @@ describe("formkit ATS fixture scanning, filling, and built-in refusals", () => {
       const optRes = kit.clickOpt(label);
       assert.equal(optRes.ok, false, `clickOpt must refuse ${label}`);
       assert.equal(opt.clicked, false, `option must not be clicked: ${label}`);
+    }
+  });
+});
+
+function reactField(id, label) {
+  const input = el("input", { id, role: "combobox", "aria-label": label });
+  const control = el("div", { class: "select__control" }, [input]);
+  const shell = el("div", { class: "select-shell" }, [control]);
+  function open(...texts) {
+    const options = texts.map((text, i) => el("div", {
+      id: `react-select-${id}-option-${i}`, role: "option", text,
+    }));
+    shell.appendChild(el("div", { class: "select__menu" }, options));
+    return options;
+  }
+  return { input, shell, open };
+}
+
+function phoneMenu(ownership = "aria-controls") {
+  const id = "iti-0__country-listbox";
+  const input = el("button", { role: "combobox", "aria-label": "Country", [ownership]: id });
+  const us = el("div", { role: "option", text: "United States +1" });
+  const list = el("div", { id, role: "listbox" }, [
+    ...Array.from({ length: 243 }, (_, i) => el("div", { role: "option", text: `Country ${i} +93` })),
+    us,
+  ]);
+  return { input, list, us };
+}
+
+describe("Greenhouse live form regressions", () => {
+  it("requests a trusted click when the target menu does not open from scripted events", async () => {
+    const field = reactField("relocate", "Willing to relocate?");
+    const phone = phoneMenu();
+    const { doc, win } = makeDoc([field.shell, phone.input, phone.list], "job-boards.greenhouse.io");
+    const kit = IH._withDom(doc, win);
+    const [{ id, label }, country] = kit.scan().fields;
+
+    // The fixture's menu is only inserted by the simulated trusted interaction below.
+    const result = await kit.fill({ [id]: "No" });
+    assert.deepEqual(result.needs_click, [{ id, label, value: "No", hint: "open_and_pick" }]);
+    assert.deepEqual(result.failed, []);
+    const [no] = field.open("No");
+    assert.equal(kit.clickOpt("No", id).ok, true);
+    assert.equal(no.clicked, true);
+    assert.equal(kit.clickOpt("United States", country.id).ok, true);
+    assert.equal(phone.us.clicked, true);
+  });
+
+  it("scopes options to react-select and ARIA owners and refuses ambiguous unscoped menus", async () => {
+    const field = reactField("relocate", "Willing to relocate?");
+    const other = reactField("notice", "Available immediately?");
+    const phone = phoneMenu("aria-owns");
+    const [otherNo] = other.open("No");
+    const [no] = field.open("No");
+    const { doc, win } = makeDoc([phone.input, phone.list, other.shell, field.shell]);
+    const kit = IH._withDom(doc, win);
+    const fields = kit.scan().fields;
+    const relocate = fields.find((f) => f.label === "Willing to relocate?");
+    const country = fields.find((f) => f.label === "Country");
+    assert.equal(country.options, undefined);
+
+    assert.equal(kit.clickOpt("No").ok, false);
+    assert.equal(otherNo.clicked, false);
+    assert.equal(kit.clickOpt("United States +1", relocate.id).ok, false);
+    const result = await kit.fill({ [relocate.id]: "No", [country.id]: "United States" });
+    assert.deepEqual(result.ok, [relocate.id, country.id]);
+    assert.equal(no.clicked, true);
+    assert.equal(otherNo.clicked, false);
+    assert.equal(phone.us.clicked, true);
+  });
+
+  it("scopes a portalled react-select menu by its option ids", () => {
+    const state = reactField("state", "State");
+    const option = el("div", { id: "react-select-state-option-0", role: "option", text: "Ohio" });
+    const other = el("div", { role: "option", text: "Ohio" });
+    const { doc, win } = makeDoc([
+      state.shell, el("div", { role: "listbox" }, [other]),
+      el("div", { class: "select__menu" }, [option]),
+    ]);
+    const kit = IH._withDom(doc, win);
+    const [{ id }] = kit.scan().fields;
+    assert.equal(kit.clickOpt("Ohio", id).ok, true);
+    assert.equal(option.clicked, true);
+    assert.equal(other.clicked, false);
+  });
+
+  it("returns a query for the async location and selects a unique location prefix", async () => {
+    const field = reactField("candidate-location", "Location (City)");
+    const { doc, win } = makeDoc([field.shell], "job-boards.greenhouse.io");
+    const kit = IH._withDom(doc, win);
+    const [{ id, label }] = kit.scan().fields;
+    const result = await kit.fill({ [id]: "Columbus, Ohio" });
+    assert.deepEqual(result.needs_click, [{ id, label, value: "Columbus, Ohio", hint: "type_and_pick" }]);
+    assert.deepEqual(field.input.events, []);
+    assert.equal(field.input.clicked, false);
+
+    const [city] = field.open("Columbus, Ohio, United States", "Columbus, Georgia, United States");
+    assert.equal(kit.clickOpt("Columbus", id).ok, false);
+    assert.equal(kit.clickOpt("Columbus, Ohio", id).ok, true);
+    assert.equal(city.clicked, true);
+    const pending = el("div", { role: "listbox" }, [el("span", { text: "Loading" })]);
+    doc.body.appendChild(pending);
+    assert.equal(kit.clickOpt("Columbus, Ohio").reason, "ambiguous_menu");
+  });
+
+  it("identifies Attach inputs by their upload groups", () => {
+    const { doc, win } = makeDoc([
+      el("div", { role: "group", "aria-labelledby": "resume-label" }, [
+        el("span", { id: "resume-label", text: "Resume/CV *" }),
+        el("input", { type: "file", "aria-label": "Attach", offsetParent: null }),
+      ]),
+      el("fieldset", {}, [
+        el("legend", { text: "Cover Letter" }),
+        el("input", { type: "file", "aria-label": "Attach", offsetParent: null }),
+      ]),
+    ], "job-boards.greenhouse.io");
+    const kit = IH._withDom(doc, win);
+    assert.deepEqual(kit.scan().fields.map((f) => f.label), ["Resume/CV", "Cover Letter"]);
+  });
+
+  it("reads an uploaded filename from the group when the input has no files", () => {
+    const { doc, win } = makeDoc([
+      el("div", { role: "group" }, [
+        el("span", { text: "Resume/CV *" }),
+        el("div", {}, [el("input", { type: "file", "aria-label": "Attach", offsetParent: null })]),
+        el("span", { text: "ihlive_resume.pdf" }),
+        el("button", { text: "Remove" }),
+      ]),
+    ], "job-boards.greenhouse.io");
+    const kit = IH._withDom(doc, win);
+    assert.equal(kit.scan().fields[0].value, "ihlive_resume.pdf");
+  });
+
+  it("matches only unique word-boundary prefixes and preserves exact matching on sensitive fields", () => {
+    assert.equal(IH.matchOption("United States", ["United States +1"]), "United States +1");
+    assert.equal(IH.matchOption("United", ["United States", "United Kingdom"]), null);
+    assert.equal(IH.matchOption("United State", ["United States"]), null);
+    for (const label of [
+      "Legal eligibility", "Visa sponsorship", "Authorized to work", "Work authorization",
+      "EEO", "Disability status", "Veteran status", "Candidate consent",
+    ]) {
+      assert.equal(IH.matchOption("Yes", ["Yes, I agree"], label), null, label);
     }
   });
 });

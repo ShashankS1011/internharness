@@ -1,431 +1,451 @@
 /* InternHarness browser form kit (plain JS, zero dependencies). */
 (function (root) {
-  "use strict";
+	"use strict";
 
-  const MAX_OPTS = 40;
-  const SUBMIT_RE = /\b(?:submit(?:\s+application)?|apply(?:\s+now)?|send(?:\s+application)?|finish(?:\s+application)?|complete(?:\s+application)?)\b/i;
-  const NEXT_RE = /\b(?:save\s*(?:&|and)\s*continue|continue|next(?:\s+step|\s+page)?)\b/i;
-  const CONSENT_RE = /\b(?:agree|consent|terms|acknowledg\w*|certif\w*|privacy|signature|e-?sign|ai[- ]?use|ai\s+usage|artificial\s+intelligence|biometric|pledge)\b/i;
-  const FRAME_SRC_RE = /(?:greenhouse\.io|icims\.com|myworkdayjobs\.com|lever\.co|ashbyhq\.com|workable\.com|smartrecruiters\.com|job_app|\/apply)/i;
-  const TEXT_KINDS = new Set(["text", "textarea", "email", "tel", "url", "date"]);
+	const SUBMIT = /\b(?:submit|apply|send|finish|complete)\b/i;
+	const NEXT = /\b(?:continue|next)\b/i;
+	const CONSENT = /\b(?:agree|consent|terms|acknowledg\w*|attest\w*|certif\w*|privacy|signature|e-?sign|ai[- ]?use|ai\s+usage|artificial\s+intelligence|biometric|pledge)\b/i;
+	const SENSITIVE = /\b(?:legal|visa|immigra\w*|age|18 years|criminal|convict\w*|background check|sponsor\w*|authori[sz]\w*|right to work|work eligib\w*|citizen\w*|eeo|equal employment|demographic\w*|self[- ]identif\w*|gender|race|ethnic\w*|disab\w*|veteran\w*|military)\b/i;
+	const FRAME_SRC = /greenhouse\.io|icims\.com|myworkdayjobs\.com|lever\.co|ashbyhq\.com|workable\.com|smartrecruiters\.com|job_app|\/apply/i;
+	const PLACEHOLDER = /^select\s*(one|\.\.\.)?$/i;
+	const FIELD = ".field, .application-question, .form-group";
+	const WORKDAY = '[data-automation-id^="formField"]';
+	const GROUP = '[role="group"], fieldset';
+	const MENU = '[role="listbox"], .select__menu, [data-automation-id="activeListContainer"]';
+	const PROMPT = '[data-automation-id="promptOption"]';
+	const OPTION = '[role="option"], ' + PROMPT;
+	const CHIP = '[data-automation-id="selectedItem"]';
+	const COMBO = '[role="combobox"]:not(select)';
 
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const norm = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
-  const normKey = (s) => norm(s).toLowerCase().replace(/[*:'"\u2019`]+/g, "").replace(/\s+/g, " ").trim();
-  const normalizeLabel = (s) => norm(s).replace(/\*+\s*$/, "").replace(/\s*\(required\)\s*$/i, "").trim();
+	const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+	const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+	const normKey = (s) => norm(norm(s).toLowerCase().replace(/[*:'"\u2019`]+/g, ""));
+	const normalizeLabel = (s) => norm(s).replace(/\*+\s*$/, "").replace(/\s*\(required\)\s*$/i, "").trim();
+	const all = (scope, selector) => [...(scope?.querySelectorAll(selector) ?? [])];
+	const attr = (el, name) => el?.getAttribute(name) || "";
+	const textOf = (el) => norm(el?.innerText ?? el?.textContent);
+	const isRefusedAction = (text) => !norm(text) || SUBMIT.test(norm(text));
+	const isSafeNextAction = (text) => !isRefusedAction(text) && NEXT.test(norm(text));
+	const isRefusedCheckbox = (label) => CONSENT.test(norm(label));
 
-  const isRefusedAction = (text) => { const t = norm(text); return !t || SUBMIT_RE.test(t); };
-  const isSafeNextAction = (text) => { const t = norm(text); return !!t && !isRefusedAction(t) && NEXT_RE.test(t); };
-  const isRefusedCheckbox = (label) => CONSENT_RE.test(norm(label));
-  const isRefusedField = (kind, label) => {
-    const k = String(kind || "").toLowerCase();
-    if (k === "password") return "refused_password";
-    if (k === "checkbox" && isRefusedCheckbox(label)) return "refused_consent";
-    return null;
-  };
+	const refusal = (reason) => ({ ok: false, reason });
 
-  function matchOption(want, options) {
-    if (!Array.isArray(options) || !options.length) return null;
-    const w = norm(want);
-    if (!w) return null;
-    const trimmed = options.map(norm).filter(Boolean);
-    for (const o of trimmed) if (o === w) return o;
-    const wk = normKey(w);
-    for (const o of trimmed) if (normKey(o) === wk) return o;
-    return null;
-  }
+	function isRefusedField(kind, label) {
+		if (kind?.toLowerCase() === "password") return "refused_password";
+		if (kind?.toLowerCase() === "checkbox" && isRefusedCheckbox(label)) return "refused_consent";
+		return null;
+	}
 
-  function coerceFillMap(input) {
-    const out = [];
-    if (Array.isArray(input)) {
-      for (const x of input) if (x && typeof x.id === "string" && x.value != null) out.push([x.id, x.value]);
-    } else if (input && typeof input === "object") {
-      for (const [k, v] of Object.entries(input)) {
-        if (v == null) continue;
-        if (typeof v === "object" && "value" in v) { if (v.value != null) out.push([k, v.value]); }
-        else out.push([k, v]);
-      }
-    }
-    return out;
-  }
+	function matchOption(want, options, label = "") {
+		const w = norm(want);
+		if (!w || !Array.isArray(options)) return null;
+		const values = options.map(norm);
+		if (values.includes(w)) return w;
+		const key = normKey(w);
+		if (!key) return null;
+		const exact = values.find((option) => normKey(option) === key);
+		if (exact) return exact;
+		if (CONSENT.test(label) || SENSITIVE.test(label)) return null;
+		const matches = values.filter((option) => {
+			const candidate = normKey(option);
+			return candidate.startsWith(key) && /^[^\p{L}\p{N}_]/u.test(candidate.slice(key.length));
+		});
+		return matches.length === 1 ? matches[0] : null;
+	}
 
-  function detectAts(doc, win) {
-    const host = String((win && win.location && win.location.hostname) || "").toLowerCase();
-    const byHost = [
-      ["greenhouse.io", "greenhouse"], ["lever.co", "lever"], ["ashbyhq.com", "ashby"],
-      ["myworkdayjobs.com", "workday"], ["myworkdaysite.com", "workday"], ["workday.com", "workday"],
-      ["smartrecruiters.com", "smartrecruiters"], ["workable.com", "workable"], ["icims.com", "icims"],
-    ];
-    for (const [h, name] of byHost) if (host.includes(h)) return name;
-    if (doc && doc.querySelector) {
-      const byDom = [
-        ['[data-automation-id^="formField"]', "workday"],
-        ["#application_form, .select__control", "greenhouse"],
-        [".application-form .application-question", "lever"],
-        ['[class*="ashby-application"]', "ashby"],
-        ['[data-ui="application-form"]', "workable"],
-        ["oc-input, .sr-application-form", "smartrecruiters"],
-        ["#icims_content_iframe, .iCIMS_MainWrapper", "icims"],
-      ];
-      for (const [sel, name] of byDom) if (doc.querySelector(sel)) return name;
-    }
-    return "other";
-  }
+	function coerceFillMap(map) {
+		if (Array.isArray(map)) return map.filter((x) => typeof x?.id === "string" && x.value != null)
+			.map(({ id, value }) => [id, value]);
+		if (!map || typeof map !== "object") return [];
+		return Object.entries(map).map(([id, x]) => [id, x && typeof x === "object" && "value" in x ? x.value : x])
+			.filter(([, value]) => value != null);
+	}
 
-  function createInstance(doc, win) {
-    const registry = new Map();
-    let seq = 0;
-    const getDoc = () => doc || (typeof document !== "undefined" ? document : null);
-    const getWin = () => win || (typeof window !== "undefined" ? window : null);
-    const textOf = (el) => norm(el ? (el.innerText != null ? el.innerText : el.textContent) : "");
+	function detectAts(doc, win) {
+		const host = win?.location?.hostname.toLowerCase() || "";
+		const ats = host.match(/greenhouse\.io|lever\.co|ashbyhq\.com|(?:myworkdayjobs|myworkdaysite|workday)\.com|smartrecruiters\.com|workable\.com|icims\.com/);
+		if (ats) return ats[0].split(".")[0].replace(/^myworkday(?:jobs|site)$/, "workday").replace("ashbyhq", "ashby");
+		const selectors = {
+			workday: WORKDAY,
+			greenhouse: "#application_form, .select__control",
+			lever: ".application-form .application-question",
+			ashby: '[class*="ashby-application"]',
+			workable: '[data-ui="application-form"]',
+			smartrecruiters: "oc-input, .sr-application-form",
+			icims: "#icims_content_iframe, .iCIMS_MainWrapper",
+		};
+		return Object.keys(selectors).find((name) => doc?.querySelector(selectors[name])) || "other";
+	}
 
-    function isVisible(el) {
-      if (!el || el.hidden) return false;
-      if (el.getAttribute && el.getAttribute("aria-hidden") === "true") return false;
-      if (el.style && (el.style.display === "none" || el.style.visibility === "hidden")) return false;
-      if ("offsetParent" in el && el.offsetParent === null && String(el.tagName || "").toUpperCase() !== "BODY") {
-        if (!el.style || el.style.position !== "fixed") return false;
-      }
-      return true;
-    }
+	function createInstance(d = root.document, w = root.window) {
+		const registry = new Map();
 
-    function findSection(el) {
-      let cur = el;
-      for (let i = 0; i < 8 && cur; i++) {
-        const fs = cur.closest ? cur.closest("fieldset, section, [data-automation-id]") : null;
-        if (fs && fs.querySelector) {
-          const h = fs.querySelector('legend, h1, h2, h3, h4, [data-automation-id="formSectionHeader"]');
-          if (h && h !== el) { const t = normalizeLabel(textOf(h)); if (t && t.length <= 80) return t; }
-        }
-        cur = cur.parentElement;
-      }
-      return "";
-    }
+		function isVisible(el) {
+			for (let node = el; node; node = node.parentElement) {
+				if (node.hidden || attr(node, "aria-hidden") === "true" ||
+					node.style?.display === "none" || node.style?.visibility === "hidden") return false;
+			}
+			return !!el && (el.offsetParent !== null || el.tagName === "BODY" ||
+				(w?.getComputedStyle?.(el).position ?? el.style?.position) === "fixed");
+		}
 
-    function labelFor(el, container) {
-      const d = getDoc();
-      if (el.getAttribute) {
-        const al = el.getAttribute("aria-label");
-        if (al) return normalizeLabel(al);
-        const alb = el.getAttribute("aria-labelledby");
-        if (alb && d && d.getElementById) {
-          const parts = alb.split(/\s+/).map((id) => textOf(d.getElementById(id))).filter(Boolean);
-          if (parts.length) return normalizeLabel(parts.join(" "));
-        }
-      }
-      if (el.id && d && d.querySelector) {
-        const lbl = d.querySelector('label[for="' + String(el.id).replace(/"/g, '\\"') + '"]');
-        if (lbl) return normalizeLabel(textOf(lbl));
-      }
-      const wrap = el.closest ? el.closest("label") : null;
-      if (wrap) return normalizeLabel(textOf(wrap));
-      const scope = container || (el.closest ? el.closest('.field, .application-question, .form-group, [data-automation-id^="formField"]') : null);
-      if (scope && scope.querySelector) {
-        const lbl = scope.querySelector("label, legend, .application-label");
-        if (lbl) return normalizeLabel(textOf(lbl));
-      }
-      if (el.getAttribute && el.getAttribute("placeholder")) return normalizeLabel(el.getAttribute("placeholder"));
-      return normalizeLabel(el.name || el.id || "");
-    }
+		function findSection(el) {
+			for (let cur = el; cur; cur = cur.parentElement) {
+				if (!cur.matches('fieldset, section, [role="group"], [data-automation-id]')) continue;
+				const label = named(cur) || textOf(cur.querySelector('legend, h1, h2, h3, h4, [data-automation-id="formSectionHeader"]'));
+				if (label && label.length <= 80) return normalizeLabel(label);
+			}
+			return "";
+		}
 
-    function isRequired(el, container) {
-      if (el.required || (el.getAttribute && el.getAttribute("aria-required") === "true")) return true;
-      const scope = container || (el.closest ? el.closest('.field, .application-question, [data-automation-id^="formField"]') : null);
-      if (scope && scope.querySelector) {
-        if (scope.querySelector('[aria-required="true"], .required, .asterisk')) return true;
-        const lbl = scope.querySelector("label, legend");
-        if (lbl && /\*/.test(textOf(lbl))) return true;
-      }
-      return false;
-    }
+		function named(el) {
+			return attr(el, "aria-label") || attr(el, "aria-labelledby").split(/\s+/)
+				.map((id) => id && textOf(d.getElementById(id))).filter(Boolean).join(" ");
+		}
 
-    function trimOpts(list) {
-      const seen = new Set(), out = [];
-      for (const raw of list) {
-        const t = norm(raw);
-        if (!t || /^select\s*(one|\.\.\.)?$/i.test(t) || t === "--") continue;
-        if (!seen.has(t)) { seen.add(t); out.push(t); if (out.length >= MAX_OPTS) break; }
-      }
-      return out;
-    }
+		function fileLabel(group) {
+			const groupName = named(group) || textOf(group?.querySelector("legend, h1, h2, h3, h4"));
+			if (groupName) return groupName;
+			return textOf(group).match(/^(?:r[eé]sum[eé](?:\s*\/\s*cv)?|cv|cover\s+letter)\b/i)?.[0];
+		}
 
-    function readValue(s) {
-      const { el, kind, radios, container } = s;
-      if (kind === "radio") {
-        const checked = (radios || []).find((r) => r.checked);
-        return checked ? (labelFor(checked, checked.parentElement) || norm(checked.value)) : "";
-      }
-      if (kind === "checkbox") return el.checked ? "checked" : "";
-      if (kind === "select") {
-        const opt = el.options && el.selectedIndex >= 0 ? el.options[el.selectedIndex] : null;
-        const txt = opt ? textOf(opt) : norm(el.value);
-        return /^select\s*(one|\.\.\.)?$/i.test(txt) ? "" : txt;
-      }
-      if (kind === "combobox") {
-        if (el.tagName && el.tagName.toUpperCase() === "BUTTON") {
-          const t = textOf(el);
-          return /^select\s*one$/i.test(t) ? "" : t;
-        }
-        if (container && container.querySelectorAll) {
-          const chips = [...container.querySelectorAll('[data-automation-id="selectedItem"], .select__single-value')].map(textOf).filter(Boolean);
-          if (chips.length) return chips.join(", ");
-        }
-        return norm(el.value || textOf(el));
-      }
-      if (kind === "file") {
-        if (el.files && el.files.length) return el.files[0].name || "(file)";
-        if (container && /successfully uploaded|\.pdf/i.test(textOf(container))) return "(file uploaded)";
-        return "";
-      }
-      return norm(el.value);
-    }
+		function labelFor(el, container) {
+			const groupLabel = el.type === "file" && fileLabel(el.closest(GROUP));
+			const label = el.labels?.[0] || el.id && d.querySelector('label[for="' + el.id.replace(/[\\"]/g, "\\$&") + '"]');
+			const scope = container || el.closest(FIELD + ", " + WORKDAY);
+			return normalizeLabel(groupLabel || named(el) || textOf(label || el.closest("label")) ||
+				textOf(scope?.querySelector("label, legend, .application-label")) ||
+				attr(el, "placeholder") || el.name || el.id);
+		}
 
-    function reg(spec) {
-      const id = "ih_" + seq++;
-      registry.set(id, spec);
-      const out = { id, label: spec.label, kind: spec.kind, required: !!spec.required, value: readValue(spec) };
-      if (spec.options && spec.options.length) out.options = spec.options;
-      if (spec.section) out.section = spec.section;
-      return out;
-    }
+		function isRequired(el, container) {
+			return el.required || attr(el, "aria-required") === "true" ||
+				!!container?.querySelector('[aria-required="true"], .required, .asterisk') ||
+				/\*/.test(textOf(container?.querySelector("label, legend")));
+		}
 
-    function detectFrames(d) {
-      const frames = [];
-      for (const f of [...(d.querySelectorAll ? d.querySelectorAll("iframe") : [])]) {
-        if (!isVisible(f)) continue;
-        const src = String((f.getAttribute && f.getAttribute("src")) || f.src || "");
-        const title = String((f.getAttribute && f.getAttribute("title")) || f.title || "");
-        const id = String(f.id || "");
-        if (FRAME_SRC_RE.test(src) || /icims|greenhouse|application|job/i.test(id + " " + title)) {
-          frames.push({ src: src.slice(0, 200), title: title.slice(0, 80), id: id.slice(0, 80) });
-        }
-      }
-      return frames;
-    }
+		function trimOpts(list) {
+			return [...new Set(list.map(norm).filter((t) => t && t !== "--" && !PLACEHOLDER.test(t)))].slice(0, 40);
+		}
 
-    function scanWorkday(d, ats) {
-      const fields = [];
-      for (const c of [...d.querySelectorAll('[data-automation-id^="formField"]')]) {
-        if (!isVisible(c)) continue;
-        const label = labelFor(c, c), required = isRequired(c, c), section = findSection(c);
-        const lb = c.querySelector('button[aria-haspopup="listbox"]');
-        if (lb) { fields.push(reg({ el: lb, container: c, label, kind: "combobox", required, options: [], section, ats })); continue; }
-        const fileEl = c.querySelector('input[type="file"]');
-        if (fileEl) { fields.push(reg({ el: fileEl, container: c, label: label || "Resume", kind: "file", required, options: [], section, ats })); continue; }
-        const radios = [...c.querySelectorAll('input[type="radio"]')];
-        if (radios.length) {
-          fields.push(reg({ el: radios[0], radios, container: c, label, kind: "radio", required, options: trimOpts(radios.map((r) => labelFor(r, r.parentElement) || r.value)), section, ats }));
-          continue;
-        }
-        const checks = [...c.querySelectorAll('input[type="checkbox"]')];
-        if (checks.length) {
-          for (const cb of checks) fields.push(reg({ el: cb, container: c, label: labelFor(cb, cb.parentElement) || label, kind: "checkbox", required, options: [], section, ats }));
-          continue;
-        }
-        const prompt = c.querySelector('input[data-uxi-widget-type="selectinput"], input[role="combobox"]');
-        if (prompt) { fields.push(reg({ el: prompt, container: c, label, kind: "combobox", required, options: [], section, ats })); continue; }
-        const dateYear = c.querySelector('[data-automation-id="dateSectionYear-input"]');
-        if (dateYear) { fields.push(reg({ el: dateYear, container: c, label, kind: "date", required, options: [], section, ats })); continue; }
-        const inp = c.querySelector('textarea, input:not([type="hidden"]):not([type="password"]):not([type="file"]):not([type="submit"]):not([type="button"])');
-        if (inp) {
-          const tag = String(inp.tagName || "").toUpperCase(), t = String(inp.type || "text").toLowerCase();
-          const kind = tag === "TEXTAREA" ? "textarea" : (["email", "tel", "url", "date"].includes(t) ? t : "text");
-          fields.push(reg({ el: inp, container: c, label, kind, required, options: [], section, ats }));
-        }
-      }
-      return fields;
-    }
+		function uploadedFile(group) {
+			if (!group) return "";
+			const ext = /[\p{L}\p{N}_)]\.(?:pdf|docx?|rtf|txt|odt)\b/iu;
+			for (const node of all(group, "*")) {
+				if (node.children.length) continue;
+				const text = textOf(node);
+				const match = ext.exec(text);
+				if (match) return text.slice(0, match.index + match[0].length);
+			}
+			const text = textOf(group);
+			return text.split(" ").find((word) => ext.test(word)) ||
+				(/successfully uploaded/i.test(text) ? "(file uploaded)" : "");
+		}
 
-    function scanGeneric(d, ats) {
-      const fields = [], seenRadios = new Set(), seenEls = new Set();
-      for (const el of [...d.querySelectorAll('input[role="combobox"], [role="combobox"]:not(select)')]) {
-        if (!isVisible(el) || seenEls.has(el)) continue;
-        seenEls.add(el);
-        const container = el.closest ? (el.closest(".field, .select, .application-question, .form-group") || el.parentElement) : el.parentElement;
-        const optNodes = container && container.querySelectorAll ? [...container.querySelectorAll('[role="option"]')] : [];
-        fields.push(reg({ el, container, label: labelFor(el, container), kind: "combobox", required: isRequired(el, container), options: trimOpts(optNodes.map(textOf)), section: findSection(el), ats }));
-      }
-      for (const el of [...d.querySelectorAll("input, textarea, select")]) {
-        if (seenEls.has(el)) continue;
-        const tag = String(el.tagName || "").toUpperCase(), type = String(el.type || "text").toLowerCase();
-        if (tag === "INPUT" && ["hidden", "password", "submit", "button", "reset", "image"].includes(type)) continue;
-        if (type !== "file" && !isVisible(el)) continue;
-        if (tag === "INPUT" && type === "radio") {
-          const key = el.name || el.id;
-          if (key && seenRadios.has(key)) continue;
-          if (key) seenRadios.add(key);
-          const radios = key ? [...d.querySelectorAll('input[type="radio"]')].filter((r) => r.name === key && isVisible(r)) : [el];
-          const container = el.closest ? (el.closest("fieldset, .application-question, .field, .form-group") || el.parentElement) : el.parentElement;
-          const gl = (container && container.querySelector && textOf(container.querySelector("legend, .application-label, label"))) || labelFor(el, container);
-          fields.push(reg({ el, radios, container, label: normalizeLabel(gl), kind: "radio", required: radios.some((r) => isRequired(r, container)), options: trimOpts(radios.map((r) => labelFor(r, r.parentElement) || r.value)), section: findSection(el), ats }));
-          continue;
-        }
-        const container = el.closest ? (el.closest(".application-question, .field, .form-group, fieldset") || el.parentElement) : el.parentElement;
-        const kind = tag === "TEXTAREA" ? "textarea" : tag === "SELECT" ? "select" : (["email", "tel", "url", "checkbox", "file", "date"].includes(type) ? type : "text");
-        const options = tag === "SELECT" ? trimOpts([...(el.options || [])].map(textOf)) : [];
-        fields.push(reg({ el, container, label: labelFor(el, container), kind, required: isRequired(el, container), options, section: findSection(el), ats }));
-      }
-      return fields;
-    }
+		function readValue({ el, kind, radios, container }) {
+			if (kind === "radio") {
+				const checked = radios.find((r) => r.checked);
+				return checked ? radioLabel(checked) : "";
+			}
+			if (kind === "checkbox") return el.checked ? "checked" : "";
+			if (kind === "file") {
+				return el.files?.length ? el.files[0].name || "(file)" : uploadedFile(el.closest(GROUP) || container);
+			}
+			if (kind === "select" || kind === "combobox" && el.tagName === "BUTTON") {
+				const text = kind === "select" ? textOf(el.options[el.selectedIndex]) || norm(el.value) : textOf(el);
+				return PLACEHOLDER.test(text) ? "" : text;
+			}
+			if (kind === "combobox") {
+				const selected = all(container, CHIP + ", .select__single-value").map(textOf).filter(Boolean);
+				return selected.join(", ") || norm(el.value) || textOf(el);
+			}
+			return norm(el.value);
+		}
 
-    function scan() {
-      const d = getDoc(), w = getWin();
-      registry.clear(); seq = 0;
-      const ats = detectAts(d, w), frames = detectFrames(d);
-      const fields = ats === "workday" ? scanWorkday(d, ats) : scanGeneric(d, ats);
-      const out = { ats, frame: frames.length > 0 && (fields.length === 0 || ats === "icims"), fields };
-      if (frames.length) out.frames = frames;
-      return out;
-    }
+		function reg(spec) {
+			const id = "ih_" + registry.size;
+			registry.set(id, spec);
+			const { label, kind, required, options, section } = spec;
+			const out = { id, label, kind, required: !!required, value: readValue(spec) };
+			if (options?.length) out.options = options;
+			if (section) out.section = section;
+			return out;
+		}
 
-    function setNativeValue(el, value) {
-      const w = getWin(), tag = String(el.tagName || "").toUpperCase();
-      const proto = tag === "TEXTAREA" ? (w && w.HTMLTextAreaElement && w.HTMLTextAreaElement.prototype) : (w && w.HTMLInputElement && w.HTMLInputElement.prototype);
-      const desc = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
-      if (desc && typeof desc.set === "function") desc.set.call(el, String(value));
-      else el.value = String(value);
-      if (typeof el.dispatchEvent === "function") {
-        const Ev = (w && w.Event) || (typeof Event !== "undefined" ? Event : function (t) { return { type: t }; });
-        for (const ev of ["input", "change", "blur"]) { try { el.dispatchEvent(new Ev(ev, { bubbles: true })); } catch (_e) {} }
-      }
-    }
+		function detectFrames() {
+			return all(d, "iframe").filter(isVisible).flatMap((f) => {
+				const { id } = f, src = attr(f, "src"), title = attr(f, "title");
+				return FRAME_SRC.test(src) || /icims|greenhouse|application|job/i.test(id + " " + title)
+					? [{ src: src.slice(0, 200), title: title.slice(0, 80), id: id.slice(0, 80) }] : [];
+			});
+		}
 
-    function visibleOptions(d) {
-      return [...(d.querySelectorAll ? d.querySelectorAll('[role="option"], [data-automation-id="promptOption"]') : [])].filter((o) => {
-        if (!isVisible(o)) return false;
-        const al = (o.getAttribute && o.getAttribute("aria-label")) || "";
-        return !/press delete/i.test(al) && !(o.closest && o.closest('[data-automation-id="selectedItem"]'));
-      });
-    }
+		function scanWorkday() {
+			const fields = [];
+			for (const container of all(d, WORKDAY).filter(isVisible)) {
+				const label = labelFor(container, container), section = findSection(container);
+				const required = isRequired(container, container);
+				const add = (el, kind, extra) => fields.push(reg({ el, kind, container, label, section, required, ats: "workday", ...extra }));
+				const groups = [
+					["combobox", 'button[aria-haspopup="listbox"]'],
+					["file", 'input[type="file"]'],
+					["radio", 'input[type="radio"]'],
+					["checkbox", 'input[type="checkbox"]'],
+					["combobox", 'input[data-uxi-widget-type="selectinput"], input[role="combobox"]'],
+					["date", '[data-automation-id="dateSectionYear-input"]'],
+					["", "textarea, input"],
+				];
+				for (const [kind, selector] of groups) {
+					const inputs = all(container, selector).filter((el) => kind || !/^(hidden|password|submit|button|reset|image)$/.test(el.type));
+					const [el] = inputs;
+					if (!el) continue;
+					if (kind === "checkbox") for (const cb of inputs) add(cb, kind, { label: labelFor(cb, cb.parentElement) || label });
+					else if (kind === "radio") add(el, kind, { radios: inputs, options: trimOpts(inputs.map(radioLabel)) });
+					else if (kind === "file") add(el, kind, { label: fileLabel(el.closest(GROUP)) || label || "Resume" });
+					else add(el, kind || inputKind(el));
+					break;
+				}
+			}
+			return fields;
+		}
 
-    async function pickListbox(d, el, want) {
-      if (el.scrollIntoView) try { el.scrollIntoView({ block: "center" }); } catch (_e) {}
-      const before = visibleOptions(d).length;
-      if (typeof el.click === "function") el.click();
-      let opts = visibleOptions(d);
-      if (!opts.length && typeof el.dispatchEvent === "function") {
-        const ME = (getWin() && getWin().MouseEvent) || (typeof MouseEvent !== "undefined" ? MouseEvent : null);
-        if (ME) for (const t of ["mousedown", "mouseup", "click"]) try { el.dispatchEvent(new ME(t, { bubbles: true })); } catch (_e) {}
-      }
-      for (let i = 0; i < 6 && (!opts.length || (before > 0 && opts.length < before)); i++) {
-        await sleep(40);
-        opts = visibleOptions(d);
-      }
-      if (!opts.length) return { status: "needs_click", reason: "no_options_opened" };
-      const texts = opts.map(textOf);
-      const hitText = matchOption(want, texts);
-      if (!hitText) { if (typeof el.click === "function") el.click(); return { status: "failed", reason: "option_not_found" }; }
-      const hit = opts[texts.indexOf(hitText)];
-      if (isRefusedAction(textOf(hit))) return { status: "failed", reason: "refused_submit" };
-      hit.click();
-      if (d.activeElement && typeof d.activeElement.blur === "function") d.activeElement.blur();
-      return { status: "ok" };
-    }
+		function inputKind(el) {
+			if (el.tagName === "TEXTAREA") return "textarea";
+			if (el.tagName === "SELECT") return "select";
+			return /^(email|tel|url|date|file|radio|checkbox)$/.test(el.type) ? el.type : "text";
+		}
 
-    async function fill(map) {
-      const d = getDoc(), ok = [], failed = [], needs_click = [], readback = {};
-      for (const [id, rawVal] of coerceFillMap(map)) {
-        const s = registry.get(id);
-        if (!s) { failed.push({ id, reason: "unknown_id" }); continue; }
-        const refused = isRefusedField(s.kind, s.label);
-        if (refused) { failed.push({ id, label: s.label, reason: refused }); readback[id] = readValue(s); continue; }
-        const elType = String((s.el && s.el.type) || "").toLowerCase();
-        if (elType === "password") { failed.push({ id, label: s.label, reason: "refused_password" }); continue; }
-        if (elType === "submit") { failed.push({ id, label: s.label, reason: "refused_submit" }); continue; }
+		const radioLabel = (el) => labelFor(el, el.parentElement) || norm(el.value);
 
-        const val = String(rawVal);
-        if (s.kind === "file") {
-          needs_click.push({ id, label: s.label, value: val, hint: "file_upload" });
-        } else if (s.ats === "workday" && TEXT_KINDS.has(s.kind)) {
-          needs_click.push({ id, label: s.label, value: val, hint: "focus_and_type" });
-        } else if (TEXT_KINDS.has(s.kind)) {
-          setNativeValue(s.el, val); ok.push(id);
-        } else if (s.kind === "select") {
-          const opts = [...(s.el.options || [])];
-          const hitText = matchOption(val, opts.map(textOf));
-          const hit = hitText ? opts.find((o) => textOf(o) === hitText) : opts.find((o) => norm(o.value) === norm(val));
-          if (!hit) failed.push({ id, label: s.label, reason: "option_not_found" });
-          else { s.el.value = hit.value; if (typeof s.el.selectedIndex === "number") s.el.selectedIndex = opts.indexOf(hit); setNativeValue(s.el, hit.value); ok.push(id); }
-        } else if (s.kind === "radio") {
-          const radios = s.radios || [s.el];
-          const labels = radios.map((r) => labelFor(r, r.parentElement) || norm(r.value));
-          const hitText = matchOption(val, labels);
-          const idx = hitText ? labels.indexOf(hitText) : -1;
-          if (idx < 0) failed.push({ id, label: s.label, reason: "option_not_found" });
-          else if (isRefusedCheckbox(labels[idx])) failed.push({ id, label: s.label, reason: "refused_consent" });
-          else { radios[idx].checked = true; if (typeof radios[idx].click === "function") radios[idx].click(); ok.push(id); }
-        } else if (s.kind === "checkbox") {
-          const wantCheck = /^(true|yes|1|checked)$/i.test(val) || normKey(val) === normKey(s.label);
-          if (Boolean(s.el.checked) !== wantCheck) { if (typeof s.el.click === "function") s.el.click(); else s.el.checked = wantCheck; }
-          ok.push(id);
-        } else if (s.kind === "combobox") {
-          const r = await pickListbox(d, s.el, val);
-          if (r.status === "ok") ok.push(id);
-          else if (r.status === "needs_click") needs_click.push({ id, label: s.label, value: val, hint: "open_and_pick" });
-          else failed.push({ id, label: s.label, reason: r.reason });
-        } else {
-          failed.push({ id, label: s.label, reason: "unsupported_kind" });
-        }
-        readback[id] = readValue(s);
-      }
-      return { ok, failed, needs_click, readback };
-    }
+		function scanGeneric(ats) {
+			const fields = [], seenRadios = new Set();
+			for (const el of all(d, COMBO + ", input, textarea, select")) {
+				if (el.tagName === "INPUT" && /^(hidden|password|submit|button|reset|image)$/.test(el.type)) continue;
+				if (el.type !== "file" && !isVisible(el)) continue;
+				const kind = el.matches(COMBO) ? "combobox" : inputKind(el);
+				const scope = kind === "combobox" ? ".select-shell, .select, " + FIELD : GROUP + ", " + FIELD;
+				const container = el.closest(scope) || el.parentElement;
+				const spec = { el, kind, container, ats, label: labelFor(el, container), required: isRequired(el, container), section: findSection(el) };
+				if (kind === "radio") {
+					const key = el.name || el.id;
+					if (key && seenRadios.has(key)) continue;
+					if (key) seenRadios.add(key);
+					spec.radios = key ? all(d, 'input[type="radio"]').filter((r) => r.name === key && isVisible(r)) : [el];
+					if (!spec.radios.length) spec.radios = [el];
+					spec.label = normalizeLabel(textOf(container?.querySelector("legend, .application-label, label"))) || spec.label;
+					spec.required = spec.radios.some((r) => isRequired(r, container));
+					spec.options = trimOpts(spec.radios.map(radioLabel));
+				} else if (kind === "select") spec.options = trimOpts([...el.options].map(textOf));
+				else if (kind === "combobox") {
+					const options = ownedOptions(spec).map(textOf);
+					// A truncated country list can hide the student's country.
+					if (!/\bcountry\b/i.test(spec.label) || options.length <= 40) spec.options = trimOpts(options);
+				}
+				fields.push(reg(spec));
+			}
+			return fields;
+		}
 
-    function focus(idOrLabel) {
-      let s = registry.get(idOrLabel);
-      if (!s) { const n = normKey(idOrLabel); for (const v of registry.values()) if (normKey(v.label).includes(n)) { s = v; break; } }
-      if (!s || !s.el) return { ok: false, reason: "not_found" };
-      if (String(s.el.type || "").toLowerCase() === "password") return { ok: false, reason: "refused_password" };
-      if (s.el.scrollIntoView) try { s.el.scrollIntoView({ block: "center" }); } catch (_e) {}
-      if (typeof s.el.focus === "function") s.el.focus();
-      if (typeof s.el.select === "function") try { s.el.select(); } catch (_e) {}
-      return { ok: true, id: s.label };
-    }
+		function scan() {
+			registry.clear();
+			const ats = detectAts(d, w), frames = detectFrames();
+			const fields = ats === "workday" ? scanWorkday() : scanGeneric(ats);
+			const out = { ats, frame: frames.length > 0 && (fields.length === 0 || ats === "icims"), fields };
+			if (frames.length) out.frames = frames;
+			return out;
+		}
 
-    function clickOpt(text) {
-      const d = getDoc();
-      if (isRefusedAction(text)) return { ok: false, reason: "refused_submit" };
-      const opts = visibleOptions(d), texts = opts.map(textOf), hitText = matchOption(text, texts);
-      if (!hitText) return { ok: false, reason: "option_not_found", options: texts.slice(0, 20) };
-      const hit = opts[texts.indexOf(hitText)];
-      if (isRefusedAction(textOf(hit))) return { ok: false, reason: "refused_submit" };
-      hit.click();
-      return { ok: true, clicked: hitText };
-    }
+		function setNativeValue(el, value) {
+			const proto = el.tagName === "TEXTAREA" ? w?.HTMLTextAreaElement?.prototype : w?.HTMLInputElement?.prototype;
+			const set = proto && Object.getOwnPropertyDescriptor(proto, "value")?.set;
+			if (set) set.call(el, value);
+			else el.value = value;
+			notify(el);
+		}
 
-    function clickNext() {
-      const d = getDoc();
-      const btns = [...(d.querySelectorAll ? d.querySelectorAll('button, input[type="button"], input[type="submit"], a[role="button"]') : [])];
-      let sawRefused = false;
-      for (const b of btns) {
-        if (!isVisible(b) || b.disabled) continue;
-        const label = textOf(b) || norm(b.value) || norm(b.getAttribute && b.getAttribute("aria-label"));
-        if (isRefusedAction(label)) { sawRefused = true; continue; }
-        if (isSafeNextAction(label)) { b.click(); return { ok: true, clicked: label }; }
-      }
-      return { ok: false, refused: sawRefused, reason: sawRefused ? "refused_submit" : "no_next_button" };
-    }
+		function notify(el) {
+			for (const type of ["input", "change", "blur"]) el.dispatchEvent(new (w?.Event || Event)(type, { bubbles: true }));
+		}
 
-    return {
-      _busy: false, _out: null,
-      norm, normalizeLabel, isRefusedAction, isSafeNextAction, isRefusedCheckbox, isRefusedField,
-      matchOption, coerceFillMap, detectAts, scan, fill, focus, clickOpt, clickNext,
-      run(method, arg) {
-        if (this._busy) return "busy";
-        if (typeof this[method] !== "function" || method === "run" || method === "result") return "unknown method";
-        this._busy = true; this._out = null;
-        Promise.resolve(this[method](arg))
-          .then((r) => { this._out = r; }, (e) => { this._out = { error: String(e) }; })
-          .finally(() => { this._busy = false; });
-        return "started " + method;
-      },
-      result() { return this._busy ? "BUSY" : this._out; },
-      _withDom: createInstance,
-    };
-  }
+		const visibleOptions = (scope) => all(scope, OPTION).filter((el) =>
+			isVisible(el) && !el.closest(CHIP) && !/press delete/i.test(attr(el, "aria-label")));
 
-  const IH = createInstance(null, null);
-  if (typeof module !== "undefined" && module.exports) module.exports = IH;
-  if (root) root.IH = IH;
-  return "IH ready";
+		function ownedOptions({ el, container, ats }, previous) {
+			const ids = [attr(el, "aria-controls"), attr(el, "aria-owns")].join(" ").trim();
+			const linked = ids ? ids.split(/\s+/).flatMap((id) => visibleOptions(d.getElementById(id))) : [];
+			if (linked.length) return [...new Set(linked)];
+
+			const shell = el.closest(".select-shell"), control = el.closest(".select__control");
+			if (shell || el.classList?.contains("select__input") || control) {
+				const prefix = el.id && "react-select-" + el.id + "-option-";
+				return visibleOptions(d).filter((option) =>
+					prefix && option.id.startsWith(prefix) ||
+					shell && option.closest(".select__menu")?.closest(".select-shell") === shell ||
+					control && option.closest(".select__control") === control);
+			}
+			if (ids) return [];
+			const local = all(container, COMBO).length === 1 ? visibleOptions(container) : [];
+			if (local.length) return local;
+			if (ats === "workday" && (previous || attr(el, "aria-expanded") === "true")) {
+				const prompt = visibleOptions(d).filter((option) => option.matches(PROMPT) && !previous?.has(option));
+				if (new Set(prompt.map(menuFor)).size === 1) return prompt;
+			}
+			return [];
+		}
+
+		const menuFor = (option) => option.closest(MENU) || option.parentElement;
+
+		function pickOption(text, options, label) {
+			if (isRefusedAction(text)) return refusal("refused_submit");
+			const texts = options.map(textOf);
+			const hit = matchOption(text, texts, label);
+			const option = options[texts.indexOf(hit)];
+			if (!option) return { ok: false, reason: "option_not_found", options: texts.slice(0, 20) };
+			if (isRefusedAction(hit) || option.type === "submit") return refusal("refused_submit");
+			option.click();
+			return { ok: true, clicked: hit };
+		}
+
+		async function pickListbox(spec, value) {
+			const { el, label, section } = spec;
+			let options = ownedOptions(spec);
+			if (!options.length) {
+				const previous = spec.ats === "workday" ? new Set(visibleOptions(d)) : undefined;
+				scrollTo(el);
+				el.click();
+				if (!ownedOptions(spec).length && w?.MouseEvent) {
+					for (const type of ["mousedown", "mouseup", "click"]) {
+						el.dispatchEvent(new w.MouseEvent(type, { bubbles: true }));
+					}
+				}
+				options = ownedOptions(spec, previous);
+				for (let i = 0; i < 6 && !options.length; i++) {
+					await sleep(40);
+					options = ownedOptions(spec, previous);
+				}
+			}
+			if (!options.length) return "open_and_pick";
+			const result = pickOption(value, options, section + " " + label);
+			if (!result.ok) return result.reason;
+			d.activeElement?.blur?.();
+			return null;
+		}
+
+		function fillChoice({ el, label, section, kind, radios }, value) {
+			const options = kind === "radio" ? radios : [...el.options];
+			const labels = options.map(kind === "radio" ? radioLabel : textOf);
+			const hit = matchOption(value, labels, section + " " + label);
+			const selected = options[labels.indexOf(hit)] ||
+				(kind === "select" && options.find((option) => norm(option.value) === norm(value)));
+			if (!selected) return "option_not_found";
+			if (kind === "radio") {
+				if (isRefusedCheckbox(label) || isRefusedCheckbox(radioLabel(selected))) return "refused_consent";
+				selected.checked = true;
+				selected.click();
+			} else {
+				el.value = selected.value;
+				el.selectedIndex = options.indexOf(selected);
+				notify(el);
+			}
+			return null;
+		}
+
+		async function fill(map) {
+			const ok = [], failed = [], needs_click = [], readback = {};
+			for (const [id, raw] of coerceFillMap(map)) {
+				const spec = registry.get(id);
+				if (!spec) { failed.push({ id, reason: "unknown_id" }); continue; }
+				const { el, kind, label, ats } = spec, value = String(raw);
+				let reason = isRefusedField(el.type || kind, spec.section + " " + label);
+				let hint;
+				if (!reason) {
+					if (el.type === "submit" || kind === "combobox" && SUBMIT.test(textOf(el))) reason = "refused_submit";
+					else if (kind === "file") hint = "file_upload";
+					else if (kind === "combobox") {
+						if (el.id === "candidate-location" || ats === "greenhouse" && /^location \(city\)$/i.test(label)) hint = "type_and_pick";
+						else {
+							reason = await pickListbox(spec, value);
+							if (reason === "open_and_pick") { hint = reason; reason = null; }
+						}
+					} else if (kind === "select" || kind === "radio") reason = fillChoice(spec, value);
+					else if (kind === "checkbox") {
+						const checked = /^(true|yes|checked|1)$/i.test(value) || normKey(value) === normKey(label);
+						if (el.checked !== checked) el.click();
+					} else if (ats === "workday") hint = "focus_and_type";
+					else setNativeValue(el, value);
+				}
+				if (reason) failed.push({ id, label, reason });
+				else if (hint) needs_click.push({ id, label, value, hint });
+				else ok.push(id);
+				readback[id] = readValue(spec);
+			}
+			return { ok, failed, needs_click, readback };
+		}
+
+		const scrollTo = (el) => el.scrollIntoView?.({ block: "center" });
+
+		function focus(idOrLabel) {
+			const key = normKey(idOrLabel);
+			const spec = registry.get(idOrLabel) || key && [...registry.values()].find(({ label }) => normKey(label).includes(key));
+			if (!spec) return refusal("not_found");
+			const { el, label } = spec;
+			if (el.type === "password") return refusal("refused_password");
+			scrollTo(el);
+			el.focus?.();
+			try { el.select?.(); } catch {}
+			return { ok: true, id: label };
+		}
+
+		function clickOpt(text, id) {
+			if (isRefusedAction(text)) return refusal("refused_submit");
+			if (id != null) {
+				const spec = registry.get(id);
+				if (spec?.kind !== "combobox") return refusal("unknown_id");
+				return pickOption(text, ownedOptions(spec), spec.section + " " + spec.label);
+			}
+			const options = visibleOptions(d), menus = new Set(options.map(menuFor));
+			for (const menu of all(d, MENU).filter(isVisible)) {
+				if (!menu.querySelector(MENU)) menus.add(menu);
+			}
+			if (menus.size > 1) return refusal("ambiguous_menu");
+			// Without a known owner, only match complete option text.
+			const owners = [...registry.values()].filter((spec) =>
+				spec.kind === "combobox" && ownedOptions(spec).some((option) => options.includes(option)));
+			const [owner] = owners;
+			return pickOption(text, options, owners.length === 1 ? owner.section + " " + owner.label : "legal");
+		}
+
+		function clickNext() {
+			let refused = false;
+			for (const el of all(d, 'button, input[type="button"], input[type="submit"], a[role="button"]')) {
+				if (!isVisible(el) || el.disabled) continue;
+				const label = textOf(el) || norm(el.value) || attr(el, "aria-label");
+				if (isRefusedAction(label)) refused = true;
+				else if (isSafeNextAction(label)) { el.click(); return { ok: true, clicked: label }; }
+			}
+			return { ok: false, refused, reason: refused ? "refused_submit" : "no_next_button" };
+		}
+
+		return {
+			_busy: false, _out: null,
+			norm, normalizeLabel, isRefusedAction, isSafeNextAction, isRefusedCheckbox, isRefusedField,
+			matchOption, coerceFillMap, detectAts, scan, fill, focus, clickOpt, clickNext,
+			run(method, arg) {
+				if (this._busy) return "busy";
+				if (typeof this[method] !== "function" || method === "run" || method === "result") return "unknown method";
+				this._busy = true; this._out = null;
+				Promise.resolve(this[method](arg))
+					.then((r) => { this._out = r; }, (e) => { this._out = { error: String(e) }; })
+					.finally(() => { this._busy = false; });
+				return "started " + method;
+			},
+			result() { return this._busy ? "BUSY" : this._out; },
+			_withDom: createInstance,
+		};
+	}
+
+	const IH = createInstance();
+	if (typeof module !== "undefined" && module.exports) module.exports = IH;
+	if (root) root.IH = IH;
+	return "IH ready";
 })(typeof window !== "undefined" ? window : globalThis);
