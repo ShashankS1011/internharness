@@ -41,7 +41,7 @@ def tagged(posting_id, key, value, quote, **changes):
 def story(*skills, status="confirmed", level="demonstrated"):
     return {
         "status": status, "level": level, "skill_ids": skills,
-        "claims": [{"claim_id": "c", "text": "An applicant-confirmed claim."}],
+        "claims": [{"claim_id": skill, "text": f"I built a project using {skill}."} for skill in skills],
     }
 
 
@@ -217,3 +217,29 @@ def test_match_explains_implied_and_partial_skill_coverage():
     assert "deep_learning covered via pytorch" in item["fit_basis"]
     assert item["fit_basis"].count("partial credit via pytorch") == 1
     assert "covered via pytorch" in _format_compact_match([_compact_match_entry(item)], 0)
+
+
+def test_match_does_not_credit_arbitrary_or_negated_claims():
+    snapshot = CachedFixture([row("project")], {"project": "Qualifications\nPython is required."})
+    arbitrary = story("python")
+    arbitrary["claims"][0]["text"] = "I added a dozen tests to the project."
+    negated = story("python")
+    negated["claims"][0]["text"] = "I have never used Python."
+    third_party = story("python")
+    third_party["claims"][0]["text"] = "My teammate wrote the Python implementation."
+    result = match(snapshot, {}, [arbitrary, negated, third_party], family="swe")["queue"][0]
+    assert result["score"] == 0 and result["missing_skills"] == ["python"]
+
+
+def test_minimum_skill_choices_and_compound_choice_review():
+    snapshot = CachedFixture([row("counted"), row("compound")], {
+        "counted": "Minimum qualifications\nExperience with at least two of Python, Java, and SQL is required.",
+        "compound": "Minimum qualifications\nMust have experience with Python and SQL or Java and C++.",
+    })
+    one = {job["posting_id"]: job for job in match(snapshot, {}, [story("python")], family="swe")["queue"]}
+    assert one["counted"]["score"] == 0
+    assert one["compound"]["score"] is None
+    assert snapshot.index()["review"]["compound"]
+    two = match(snapshot, {}, [story("python", "java")], family="swe")["queue"][0]
+    assert two["posting_id"] == "counted" and two["score"] == 100
+    assert two["covered_core"] == two["total_core"] == 1

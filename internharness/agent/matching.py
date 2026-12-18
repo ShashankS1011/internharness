@@ -7,7 +7,7 @@ from fractions import Fraction
 import re
 
 from ..tags import DEGREE_VALUES, MAX_EV_CHARS
-from .demand import FAMILIES, safe_url
+from .demand import FAMILIES, evidenced_skills, safe_url
 from .eligibility import CITIZENSHIP_VALUES, GATES, validate_eligibility
 from .restrictions import CITIZEN_OR_PR, evaluate_restrictions
 from .skill_graph import skill_coverage
@@ -51,7 +51,7 @@ def demonstrated_skills(stories):
     return {
         skill for story in stories
         if story["status"] == "confirmed" and story["level"] == "demonstrated" and story.get("claims")
-        for skill in story["skill_ids"]
+        for skill in set(story["skill_ids"]) & evidenced_skills(claim["text"] for claim in story["claims"])
     }
 
 
@@ -168,23 +168,38 @@ class Coverage:
 
 def _coverage(evidence, skills, kind):
     grouped = defaultdict(set)
+    minimums = {}
     for item in evidence:
         if item["kind"] == kind:
-            grouped[item["group_id"]].add(item["skill"])
+            group_id = item["group_id"]
+            grouped[group_id].add(item["skill"])
+            minimums[group_id] = item.get("minimum", 1)
     result = Coverage(len(grouped), 0, Fraction(0), set(), set(), [])
-    for group in grouped.values():
+    for group_id, group in grouped.items():
         hits = {skill: skills[skill] for skill in sorted(group) if skill in skills}
         if not hits:
             result.missing.update(group)
             continue
-        best = max(credit for credit, _, _ in hits.values())
+        minimum = minimums[group_id]
+        if minimum > 1:
+            # Multiple skills derived from one demonstrated skill count as one slot.
+            sources = {}
+            for skill, hit in sorted(hits.items(), key=lambda pair: pair[1][0], reverse=True):
+                sources.setdefault(hit[2], (skill, hit))
+            hits = dict(list(sources.values())[:minimum])
+            if len(hits) < minimum:
+                result.missing.update(group - hits.keys())
+                continue
+        best = sum(credit for credit, _, _ in hits.values()) / minimum if minimum > 1 else max(
+            credit for credit, _, _ in hits.values()
+        )
         if best == 1:
             result.covered += 1
         else:
             result.partial += best
             result.missing.update(group)
         for skill, (credit, method, source) in hits.items():
-            if credit != best:
+            if minimum == 1 and credit != best:
                 continue
             if credit == 1:
                 result.matched.add(skill)
@@ -192,7 +207,8 @@ def _coverage(evidence, skills, kind):
                 result.notes.append(f"{skill} covered via {source}")
             elif method == "related":
                 result.notes.append(f"{skill} partial credit via {source}")
-                break  # One related skill earns partial credit for this group.
+                if minimum == 1:
+                    break
     return result
 
 

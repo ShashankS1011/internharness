@@ -242,7 +242,11 @@ GO_SUFFIX = re.compile(
 ML_FORBIDDEN_BEFORE = re.compile(r"\d\s*$")
 
 CHOICE_SEPARATOR = re.compile(r"\s*[,/]?\s+\b(?:and/or|or)\b\s+", re.I)
-EXPLICIT_CHOICE = re.compile(r"\b(?:at least\s+)?one\s+of\b(?:\s+the\s+following\b)?\s*[:;]?\s*", re.I)
+CHOICE_COUNTS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+EXPLICIT_CHOICE = re.compile(
+    r"\b(?:at least\s+)?(?P<minimum>one|two|three|four|five|[1-9]\d*)\s+"
+    r"(?:or more\s+)?of\b(?:\s+the\s+following\b)?\s*[:;]?\s*", re.I,
+)
 EXPLICIT_SEPARATOR = re.compile(r"\s*,\s*(?:(?:and/or|or|and)\s+)?|\s+(?:and/or|or|and)\s+", re.I)
 OR_BOTH = re.compile(r",\s*or\s+both\b", re.I)
 TRAILING_CONTEXT = re.compile(
@@ -542,11 +546,42 @@ def _hits(skills: re.Pattern, clause: str) -> list[re.Match]:
 
 
 def evidenced_skills(claims) -> set[str]:
-    """Return canonical skill IDs directly matched in the supplied claim texts."""
+    """Find skills the applicant says they used in completed work."""
     found = set()
     for text in claims:
-        found.update(hit.lastgroup for hit in _hits(SHARED_SKILLS, text))
+        for clause in CLAIM_BOUNDARY.split(text):
+            action = CLAIM_ACTION.match(clause)
+            if action is None:
+                continue
+            body = CLAIM_LIMIT.split(clause[action.start("action"):], maxsplit=1)[0]
+            found.update(hit.lastgroup for hit in _hits(SHARED_SKILLS, body))
     return found
+
+
+PAST_ACTION = (
+    r"added|analy[sz]ed|applied|automated|built|cleaned|coded|completed|configured|"
+    r"created|debugged|deployed|designed|developed|evaluated|fine[- ]tuned|fixed|"
+    r"implemented|integrated|maintained|managed|migrated|modeled|optimi[sz]ed|"
+    r"performed|processed|programmed|queried|ran|refactored|shipped|tested|"
+    r"trained|used|validated|versioned|visuali[sz]ed|worked|wrote"
+)
+CLAIM_ACTION = re.compile(
+    rf"^\s*(?:[-*•]\s*)?(?:(?:in|during|for|as)\s+[^.;\n]{{1,80}}?[, ]+"
+    rf"(?=(?:i|we)\s|(?:{PAST_ACTION})\b))?"
+    rf"(?:(?:i|we)\s+(?:(?:have|had)\s+)?)?(?P<action>{PAST_ACTION})\b",
+    re.I,
+)
+CLAIM_BOUNDARY = re.compile(
+    rf"[;\n]+|(?<=[.!?])\s+|\s*,?\s+\b(?:but|whereas|and)\s+"
+    rf"(?=(?:i|we|(?:my|our)\s+(?:team|coworker|classmate|colleague)|(?:{PAST_ACTION}))\b)",
+    re.I,
+)
+CLAIM_LIMIT = re.compile(
+    r"\b(?:without|rather than|instead of|never|did not|didn['’]t|"
+    r"plan(?:ned)? to|hope(?:d)? to|want(?:ed)? to)\b|"
+    r"\b(?:(?:my|our)\s+(?:team|coworker|colleague|classmate)|they)\s+",
+    re.I,
+)
 
 
 def mentioned_skills(text: str) -> list[str]:
@@ -632,6 +667,8 @@ def _has_skill_disjunction(clause: str, hits: list[re.Match]) -> bool:
     if CHOICE_SEPARATOR.search(clause, first_start, last_end):
         return True
     tail = clause[last_end:]
+    if _unmapped_leading_choice(clause[:first_start]):
+        return True
     if re.match(r"^\s*[,/]?\s+\b(?:and/or|or)\b\s+", tail, re.I):
         return True
     return any(
@@ -639,6 +676,12 @@ def _has_skill_disjunction(clause: str, hits: list[re.Match]) -> bool:
         or clause[:hit.start()].rstrip().endswith("/")
         for hit in hits
     )
+
+
+def _unmapped_leading_choice(prefix):
+    return bool(re.search(
+        r"\b(?:with|in|of|using)\s+(?:[\w+.#-]+\s+){1,4}(?:and/or|or)\s*$", prefix, re.I,
+    ))
 
 
 EVIDENCE_KINDS = {"required": "core", "optional": "preferred"}
@@ -659,7 +702,9 @@ def _requirement_groups(clause, hits, explicit, counted, example_name, skills):
         return [((skill,), False) for skill in allowed]
     choice = _choice_skills(clause, skills, explicit)
     if choice is None:
-        if explicit or OR_BOTH.search(clause):
+        compound = any(len(_hits(skills, arm)) > 1 and re.search(r"\band\b", arm, re.I)
+                       for arm in CHOICE_SEPARATOR.split(clause))
+        if explicit or compound or OR_BOTH.search(clause) or hits and _unmapped_leading_choice(clause[:hits[0].start()]):
             return None
         return [(allowed, True)]
     members = tuple(skill for skill in choice if skill in allowed)
@@ -707,7 +752,9 @@ def _extract(posting: dict, description: dict) -> tuple[list[dict], list[dict]]:
             seen.add(identity)
             context = {"heading": heading, "quote": quote, "kind": kind, "description_sha256": description["sha256"]}
             groups = _requirement_groups(clause, scoped, explicit, counted, example_name, skills)
-            if groups is None:
+            count = explicit["minimum"].lower() if explicit else "one"
+            minimum = int(count) if count.isdecimal() else CHOICE_COUNTS[count]
+            if groups is None or minimum > 1 and any(len(group) < minimum for group, _ in groups):
                 review.append(context)
                 continue
             illustration = TYPED_EXAMPLE.search(quote) if example_name == "typed_parenthetical" else None
@@ -731,6 +778,7 @@ def _extract(posting: dict, description: dict) -> tuple[list[dict], list[dict]]:
                     "skill": skill,
                     "alternative": alternative,
                     "group_id": group_id,
+                    **({"minimum": minimum} if minimum > 1 else {}),
                 } for skill in group)
 
     core = {entry["skill"] for entry in requirements if entry["kind"] == "core" and not entry["alternative"]}
@@ -740,14 +788,15 @@ def _extract(posting: dict, description: dict) -> tuple[list[dict], list[dict]]:
         if entry["alternative"]:
             alt_groups.setdefault(entry["group_id"], []).append(entry)
     skip_groups: set[str] = set()
-    seen_alt_sets: set[tuple[str, frozenset[str]]] = set()
+    seen_alt_sets: set[tuple[str, frozenset[str], int]] = set()
     for gid, entries in alt_groups.items():
         gskills = frozenset(e["skill"] for e in entries)
         gkind = entries[0]["kind"]
-        if gskills <= core or (gkind, gskills) in seen_alt_sets:
+        identity = gkind, gskills, entries[0].get("minimum", 1)
+        if gskills <= core or identity in seen_alt_sets:
             skip_groups.add(gid)
         else:
-            seen_alt_sets.add((gkind, gskills))
+            seen_alt_sets.add(identity)
     selected = []
     singleton = set()
     for entry in requirements:

@@ -383,6 +383,17 @@ def test_evidenced_skills_uses_existing_vocabulary_and_aliases():
     ]) == {"cpp", "testing", "scikit_learn"}
 
 
+def test_claim_evidence_requires_affirmative_applicant_use():
+    assert evidenced_skills([
+        "I have never used Python.",
+        "My colleague wrote the Java service.",
+        "I plan to learn Docker.",
+        "Built a dashboard without SQL or Excel.",
+        "I never wrote C++ but deployed a service on Kubernetes.",
+        "I implemented a REST API, but did not use AWS.",
+    ]) == {"kubernetes", "rest_api"}
+
+
 def test_assertion_scope_preserves_neighbors_and_source_quotes():
     text = (
         "Qualifications\n"
