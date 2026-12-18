@@ -74,7 +74,7 @@ It asks what you're looking for (software, data or AI/ML), how much time you hav
 - *"Show me my best matches."* Your top roles, why each one fits, and anything you should double-check, like sponsorship.
 - *"What should I build next?"* A small project aimed at the skills your target roles keep asking for.
 - *"Help me apply to the second one."* A draft built only from your confirmed stories. You edit it and submit it yourself.
-- *"Fill in the application for the second one."* Your AI gets the form ready in your browser and stops before Submit. You check it and click Submit yourself. Claude Code fills it through the Claude in Chrome extension. Codex reads the form through its Chrome extension and gives you every answer in order, because that extension does not let it type into pages. Gemini gives you a ready prompt to paste into Gemini in Chrome.
+- *"Fill in the application for the second one."* Your AI gets the form ready in your browser and stops before Submit. You check it and click Submit yourself. Claude Code fills it through the Claude in Chrome extension. Codex fills it through its Chrome extension in a background tab. Gemini gives you a ready prompt to paste into Gemini in Chrome.
 
 The [agent quickstart](docs/agent-quickstart.md) has every client's details. No AI? The same steps work as plain commands. Run `ih --help`.
 
