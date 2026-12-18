@@ -517,6 +517,9 @@ def test_relocation_answer_uses_explicit_preference(greenhouse_application, relo
     ("Veteran Status", ["Protected veteran", "Decline to answer"], "Decline to answer"),
     ("Disability Status", ["Yes", "No", "I don't wish to answer"], "I don't wish to answer"),
     ("Gender", ["Male", "Female", "Prefer not to say publicly: Female"], None),
+    ("Veteran Status", ["I am a protected veteran", "I am not a protected veteran",
+                        "I decline to self-identify for protected veteran status"],
+     "I decline to self-identify for protected veteran status"),
 ])
 def test_eeo_decline_matches_complete_option(greenhouse_application, label, options, expected):
     store, snap, _ = greenhouse_application
@@ -683,3 +686,16 @@ def test_mcp_apply_prepare_and_profile_applicant_over_stdio(tmp_path):
         assert err["isError"]
         assert err["content"][0]["text"].startswith("INVALID_INPUT:")
         assert canary not in err["content"][0]["text"]
+
+
+def test_lever_required_mark_does_not_hide_labels(greenhouse_application):
+    store, snap, _ = greenhouse_application
+    store.update("profile", {"applicant": {"first_name": "Jordan", "last_name": "Rivera",
+                                            "email": "jordan@example.edu"}})
+    fields = [
+        {"id": "name", "label": "Full name \u2731", "kind": "text"},
+        {"id": "email", "label": "Email \u2731", "kind": "email"},
+    ]
+    answers = _by_id(prepare_apply(store, snap, POSTING_ID, fields=fields))
+    assert answers["name"]["value"] == "Jordan Rivera"
+    assert answers["email"]["value"] == "jordan@example.edu"

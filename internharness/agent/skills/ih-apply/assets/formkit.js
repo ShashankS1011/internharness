@@ -20,7 +20,7 @@
 	const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 	const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 	const normKey = (s) => norm(norm(s).toLowerCase().replace(/[*:'"\u2019`]+/g, ""));
-	const normalizeLabel = (s) => norm(s).replace(/\*+\s*$/, "").replace(/\s*\(required\)\s*$/i, "").trim();
+	const normalizeLabel = (s) => norm(s).replace(/[*\u2731\u2733\ufe61\uff0a]+\s*$/, "").replace(/\s*\(required\)\s*$/i, "").trim();
 	const all = (scope, selector) => [...(scope?.querySelectorAll(selector) ?? [])];
 	const attr = (el, name) => el?.getAttribute(name) || "";
 	const textOf = (el) => norm(el?.innerText ?? el?.textContent);
@@ -446,6 +446,8 @@
 
 	const IH = createInstance();
 	if (typeof module !== "undefined" && module.exports) module.exports = IH;
-	if (root) root.IH = IH;
+	// Some clients run this in a sealed context where window cannot take new properties.
+	// There, load the kit with a local `module` and call module.exports instead.
+	if (root && Object.isExtensible(root)) root.IH = IH;
 	return "IH ready";
 })(typeof window !== "undefined" ? window : globalThis);

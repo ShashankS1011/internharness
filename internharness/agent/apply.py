@@ -295,6 +295,13 @@ def _norm_key(text: str) -> str:
 
 
 EEO_DECLINE_KEYS = frozenset(map(_norm_key, EEO_DECLINE_PHRASES))
+# Longer decline options, e.g. "I decline to self-identify for protected veteran status".
+EEO_DECLINE_OPTION_RE = re.compile(
+    r"^(?:i\s+)?(?:decline|do not wish|don't wish|dont wish|choose not|prefer not)\s+to\s+"
+    r"(?:self[- ]?identify|identify|answer|disclose|state|say)(?:\s+for\s+[a-z\s-]+)?$"
+)
+# Required-field marks that some boards append to labels (Lever uses U+2731).
+REQUIRED_MARK_RE = re.compile(r"[\s*\u2731\u2733\ufe61\uff0a]+$")
 
 
 def _country_name(country: str) -> str:
@@ -575,6 +582,9 @@ def _eeo_answer(fid: str, choice: str, options: list[str]) -> dict:
         for opt in options:
             if _norm_key(opt) in EEO_DECLINE_KEYS:
                 return {"id": fid, "value": opt}
+        longer = [opt for opt in options if EEO_DECLINE_OPTION_RE.match(_norm_key(opt))]
+        if len(longer) == 1:
+            return {"id": fid, "value": longer[0]}
     return {"id": fid, "value": None, "reason": "ask_student"}
 
 
@@ -684,7 +694,7 @@ def _match_packet_essay(label: str, drafts: list[dict[str, str]]) -> str | None:
 
 def _answer_field(field: dict, details: dict, drafts: list[dict[str, str]], company: str) -> dict:
     fid = field["id"]
-    label = _norm(field.get("label") or "")
+    label = REQUIRED_MARK_RE.sub("", _norm(field.get("label") or ""))
     kind = (field.get("kind") or "text").strip().casefold()
     options = [o for o in (field.get("options") or []) if isinstance(o, str) and _norm(o)]
     section = _norm(field.get("section") or "")

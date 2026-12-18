@@ -163,6 +163,7 @@ describe("formkit pure helpers and refusals", () => {
   it("normalizes whitespace and labels", () => {
     assert.equal(IH.norm("  Hello   world \n "), "Hello world");
     assert.equal(IH.normalizeLabel("First Name *"), "First Name");
+    assert.equal(IH.normalizeLabel("Full name \u2731"), "Full name");
     assert.equal(IH.normalizeLabel("Email Address (Required)"), "Email Address");
   });
 
@@ -627,5 +628,18 @@ describe("Greenhouse live form regressions", () => {
     ]) {
       assert.equal(IH.matchOption("Yes", ["Yes, I agree"], label), null, label);
     }
+  });
+});
+
+describe("sealed page contexts", () => {
+  it("loads through a local module when window cannot take new properties", async () => {
+    const { readFileSync } = await import("node:fs");
+    const vm = await import("node:vm");
+    const kit = readFileSync(new URL("../internharness/agent/skills/ih-apply/assets/formkit.js", import.meta.url), "utf8");
+    const window = Object.preventExtensions({ document: { querySelectorAll: () => [] } });
+    const context = vm.createContext({ window });
+    const loaded = vm.runInContext(`(() => { const module = { exports: {} }; ${kit}\nreturn typeof module.exports.scan; })()`, context);
+    assert.equal(loaded, "function");
+    assert.equal("IH" in window, false);
   });
 });
