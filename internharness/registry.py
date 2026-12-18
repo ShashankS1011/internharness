@@ -62,6 +62,10 @@ class Board:
     def cxs(self) -> str:
         return f"https://{self.host}/wday/cxs/{self.token}/{self.site}"
 
+    @property
+    def sitemap_url(self) -> str:
+        return f"https://{self.host}/{self.site}/siteMap.xml"
+
     def request(
         self,
         offset: int = 0,
