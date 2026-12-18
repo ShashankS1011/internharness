@@ -33,6 +33,7 @@ import {
   selectHighlights,
   splitBoardPostings,
   summarizeBoards,
+  summarizeExclusions,
   todayIsoDate,
   updateEntryAppliedDate,
 } from "./lib.js";
@@ -578,9 +579,7 @@ function createFeedCard({ posting, eligibility }, inBoardDetail = false) {
 function renderExcluded() {
   const count = state.excluded.length;
   els.excludedGroup.hidden = !count;
-  const reasons = new Set(state.excluded.map(({ eligibility }) => eligibility.label.toLowerCase()));
-  const reason = reasons.size === 1 ? [...reasons][0] : "eligibility requirements";
-  els.excludedSummary.textContent = `${count.toLocaleString()} hidden · ${reason}`;
+  els.excludedSummary.textContent = count ? `${count.toLocaleString()} hidden · ${summarizeExclusions(state.excluded)}` : "";
   els.excludedSummary.setAttribute("aria-expanded", String(state.excludedOpen));
   els.excludedContent.hidden = !state.excludedOpen;
   const cards = state.excludedOpen ? state.excluded.slice(0, state.excludedCount).map((item) => createFeedCard(item)) : [];
@@ -598,7 +597,7 @@ function createPostingLink(row, eligibility, closed = false) {
   }
 
   const link = document.createElement("a");
-  const canApply = !closed && eligibility.tone !== "excluded";
+  const canApply = !closed && eligibility?.tone !== "excluded";
   link.className = canApply ? "apply-link btn btn-primary" : "report-link";
   link.href = safeUrl;
   link.target = "_blank";
@@ -671,10 +670,13 @@ function renderBoardRows(start, end, replace) {
     } else {
       age.textContent = "Unknown";
     }
-    const chip = document.createElement("span");
-    chip.className = `eligibility-chip eligibility--${eligibility.tone}`;
-    chip.textContent = eligibility.label;
-    tr.insertCell().append(chip);
+    const eligibilityCell = tr.insertCell();
+    if (eligibility) {
+      const chip = document.createElement("span");
+      chip.className = `eligibility-chip eligibility--${eligibility.tone}`;
+      chip.textContent = eligibility.label;
+      eligibilityCell.append(chip);
+    }
     tr.insertCell().append(createPostingLink(row, eligibility));
 
     const details = document.createElement("tr");
@@ -798,7 +800,8 @@ function createPostingListItem({ row, entry, unverifiedReasons, eligibility, clo
     }
   }
 
-  article.append(meta, createEligibilityLine(row, eligibility));
+  article.append(meta);
+  if (eligibility) article.append(createEligibilityLine(row, eligibility));
 
   const more = document.createElement("details");
   more.className = "posting-more";

@@ -515,19 +515,23 @@ export function getPostingEligibility(posting, profile, filters = DEFAULT_FILTER
   const answer = (tone, label, tag) => ({
     tone, label, quote: typeof tag?.ev === "string" ? tag.ev : "",
   });
+  const conflict = (label, tag, reason) => ({ ...answer("excluded", label, tag), reason });
 
   if ((visa === "sponsorship" || filters.hideNoSponsorship) && posting.noSponsorship) {
-    return answer("excluded", NO_SPONSORSHIP, tags.sponsorship);
+    return conflict(NO_SPONSORSHIP, tags.sponsorship, "no visa sponsorship");
   }
   if ((studentVisa || filters.hideCitizenOnly) && posting.citRequired) {
-    return answer("excluded", "US citizen required", tags.citizenship);
+    return conflict("US citizen required", tags.citizenship, "needs US citizenship");
   }
   if (classYearConflict(posting, Number(gradYear || NaN)) || classYearConflict(posting, Number(filters.classYear || NaN))) {
-    return answer("excluded", "Graduation year outside range", tags.class_years);
+    return conflict("Graduation year outside range", tags.class_years, "wrong grad year");
   }
   if (filters.degree && posting.degrees !== null && !posting.degrees.includes(filters.degree)) {
-    return answer("excluded", "Degree requirement differs", tags.degree);
+    const graduateOnly = posting.degrees.every((degree) => degree === "masters" || degree === "phd");
+    const reason = graduateOnly ? "graduate students only" : "different degree required";
+    return conflict("Degree requirement differs", tags.degree, reason);
   }
+  if (!visa) return null;
   if (posting.citRequired) {
     return answer("warn", "US citizen required", tags.citizenship);
   }
@@ -550,9 +554,25 @@ export function splitBoardPostings(postings, tracker, status, profile, filters) 
   for (const posting of postings) {
     if (status && tracker[posting.id]?.status !== status) continue;
     const eligibility = getPostingEligibility(posting, profile, filters);
-    (eligibility.tone === "excluded" ? excluded : visible).push({ posting, eligibility });
+    (eligibility?.tone === "excluded" ? excluded : visible).push({ posting, eligibility });
   }
   return { visible, excluded };
+}
+
+export function summarizeExclusions(excluded) {
+  const counts = new Map();
+  for (const { eligibility: { reason } } of excluded) {
+    counts.set(reason, (counts.get(reason) || 0) + 1);
+  }
+  let mainReason = "";
+  let most = 0;
+  for (const [reason, count] of counts) {
+    if (count > most) {
+      most = count;
+      mainReason = reason;
+    }
+  }
+  return mainReason;
 }
 
 export function selectHighlights(visible, selectedFamilies, limit) {

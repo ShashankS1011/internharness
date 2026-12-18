@@ -33,6 +33,7 @@ import {
   selectHighlights,
   splitBoardPostings,
   summarizeBoards,
+  summarizeExclusions,
   updateEntryAppliedDate,
 } from "./lib.js";
 
@@ -734,10 +735,36 @@ describe("board eligibility and status", () => {
     const noSponsor = find("no-sponsor");
     assert.equal(getPostingEligibility(noSponsor, { visa: "opt-cpt" }).tone, "warn");
     assert.equal(getPostingEligibility(noSponsor, { visa: "citizen-permanent" }).tone, "ok");
-    assert.equal(getPostingEligibility(find("unverified"), {}).label, "Visa eligibility unverified");
-    assert.equal(getPostingEligibility(find("grad"), {}).label, "Posting does not mention visa");
+    assert.equal(getPostingEligibility(find("unverified"), { visa: "sponsorship" }).label, "Visa eligibility unverified");
+    assert.equal(getPostingEligibility(find("grad"), { visa: "sponsorship" }).label, "Posting does not mention visa");
     assert.deepEqual(getUnverifiedReasons(find("unverified"), {}, { major: "Engineering" }), ["major"]);
-    assert.equal(getPostingEligibility(find("grad"), { gradYear: "" }).tone, "warn");
+  });
+
+  it("omits the strip without a visa choice while keeping confirmed conflicts", () => {
+    for (const row of rows) {
+      assert.equal(getPostingEligibility(row, {}), null);
+      assert.equal(getPostingEligibility(row, { visa: "" }), null);
+    }
+    assert.equal(getPostingEligibility(find("grad"), { gradYear: "2027" }).tone, "excluded");
+    assert.equal(getPostingEligibility(find("citizen"), {}, { hideCitizenOnly: true }).tone, "excluded");
+    assert.equal(getPostingEligibility(find("no-sponsor"), {}, { hideNoSponsorship: true }).tone, "excluded");
+  });
+
+  it("summarizes the most common conflict in plain words", () => {
+    const graduate = preparePostings([
+      makeRow({ tag_status: "done", tags: { degree: { v: ["masters", "phd"] } } }),
+    ])[0];
+    const profile = { visa: "sponsorship", gradYear: "2027" };
+    const filters = { ...cloneDefaultFilters(), degree: "bachelors" };
+    const { excluded } = splitBoardPostings([...rows, graduate], {}, "", profile, filters);
+    assert.deepEqual(excluded.map(({ eligibility }) => eligibility.reason), [
+      "needs US citizenship", "wrong grad year", "no visa sponsorship", "graduate students only",
+    ]);
+    assert.equal(summarizeExclusions([...excluded, excluded[2]]), "no visa sponsorship");
+    assert.equal(summarizeExclusions([...excluded, excluded[1]]), "wrong grad year");
+    assert.equal(summarizeExclusions([...excluded, excluded[0]]), "needs US citizenship");
+    assert.equal(summarizeExclusions([...excluded, excluded[3]]), "graduate students only");
+    assert.equal(summarizeExclusions([]), "");
   });
 
   it("filters by tracker status before grouping eligible and excluded matches", () => {
