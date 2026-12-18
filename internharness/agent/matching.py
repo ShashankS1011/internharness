@@ -4,13 +4,11 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from fractions import Fraction
-from math import fsum
 import re
 
 from ..tags import DEGREE_VALUES, MAX_EV_CHARS
 from .demand import FAMILIES, safe_url
 from .eligibility import CITIZENSHIP_VALUES, GATES, validate_eligibility
-from .rank_model import ACTIVE_WEIGHTS
 from .restrictions import CITIZEN_OR_PR, evaluate_restrictions
 from .skill_graph import skill_coverage
 from .snapshot import parse_time
@@ -231,7 +229,6 @@ class Candidate:
     preferred_rate: Fraction
     fallback_net: int
     fallback_matched_count: int
-    field_distance: int
     timestamp: float
 
 
@@ -255,26 +252,6 @@ def hand_rank_key(candidate):
     )
 
 
-def ranking_features(candidate):
-    core = candidate.core
-    net = candidate.fallback_net
-    return (
-        float(candidate.fit) if core.total else 0.0,
-        float(core.covered),
-        float(core.total - core.covered),
-        float(core.partial / core.total) if core.total else 0.0,
-        float(candidate.preferred_rate),
-        net / (abs(net) + 4),
-        float(candidate.field_distance),
-        float(rank_prefix(candidate)[0]),
-    )
-
-
-def model_rank_key(candidate, weights):
-    score = fsum(weight * value for weight, value in zip(weights, ranking_features(candidate), strict=True))
-    return (*rank_prefix(candidate), -score, hand_rank_key(candidate))
-
-
 def match(snapshot, profile, stories, family=None, days=30, limit=10):
     if snapshot is None:
         raise ValueError("NO_SNAPSHOT: Run ih sync to download a public snapshot.")
@@ -285,10 +262,7 @@ def match(snapshot, profile, stories, family=None, days=30, limit=10):
         raise ValueError("INVALID_INPUT: Match days and limit must be positive integers.")
 
     candidates = rank_candidates(snapshot, profile, stories, family, days)
-    if ACTIVE_WEIGHTS is None:
-        candidates.sort(key=hand_rank_key)
-    else:
-        candidates.sort(key=lambda candidate: model_rank_key(candidate, ACTIVE_WEIGHTS))
+    candidates.sort(key=hand_rank_key)
     return {
         "queue": [candidate.item for candidate in candidates[:limit]],
         "excluded_count": sum(candidate.item["eligibility_status"] == "excluded" for candidate in candidates),
@@ -296,13 +270,9 @@ def match(snapshot, profile, stories, family=None, days=30, limit=10):
 
 
 def rank_candidates(snapshot, profile, stories, family, days):
-    """Build the same pair features and eligibility evidence for serving and fitting."""
+    """Build ranking and eligibility evidence for the local queue."""
     skills = demonstrated_skills(stories)
     demonstrated = skill_coverage(skills)
-    target_family = profile.get("target_family")
-    if not isinstance(target_family, str) or target_family not in FAMILIES:
-        target_family = family
-    target = FAMILIES[target_family]
     as_of = parse_time(snapshot.as_of)
     eligibility = validate_eligibility(profile.get("eligibility", {}))
     index = snapshot.index()
@@ -343,7 +313,7 @@ def rank_candidates(snapshot, profile, stories, family, days):
         }
         candidates.append(Candidate(
             item, fit, core, preferred_rate, len(fb_matched) - len(fb_missing), len(fb_matched),
-            int(row["role_family"] != target), date.timestamp() if date is not None else float("-inf"),
+            date.timestamp() if date is not None else float("-inf"),
         ))
 
     _check_uncovered_enrollment(snapshot, candidates)
