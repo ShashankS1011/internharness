@@ -9,7 +9,7 @@ Build a reviewable local draft for one chosen role from confirmed claims only.
 
 ## Calls (fewest first)
 
-- `ih_role(posting_id)`: once for the chosen posting.
+- `ih_role(posting_id, include_text?)`: use once for the chosen posting. Set `include_text` if you need a description excerpt.
 - `ih_state_read(sections)` (`["profile", "stories"]`): once (skip if already read this turn).
 - `ih_packet_build(posting_id, claim_ids)`: once with relevant confirmed `claim_ids` (or `[]`).
 - `ih_tracker_append(event_id, posting_id, status, note?)`: once with `status="prepared"` after review (reuse `event_id` on retry).
