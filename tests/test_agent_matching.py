@@ -195,7 +195,8 @@ def test_freshness_known_dates_and_deterministic_ties():
     assert effective_date(undated) == (None, "unknown")
     assert effective_date(old) == (before, "ats")
 
-    rows = [row("c_tie"), row("b_tie"), last, old, undated, recent_ats,
+    rows = [row("c_tie", company="Company C"), row("b_tie", company="Company B"),
+            {**last, "company": "Company L"}, old, undated, recent_ats,
             row("a_preferred", ats_published_at="2026-12-15"), row("other", role_family="Data")]
     core = "Minimum qualifications:\nPython experience.\n"
     descriptions = {
@@ -252,3 +253,45 @@ def test_minimum_skill_choices_and_compound_choice_review():
     two = match(snapshot, {}, [story("python", "java")], family="swe")["queue"][0]
     assert two["posting_id"] == "counted" and two["score"] == 100
     assert two["covered_core"] == two["total_core"] == 1
+
+
+def test_queue_collapses_near_identical_cross_board_postings():
+    rows = [
+        row("old", company="Example, Inc.", title="Data Intern", location="Boston, MA",
+            ats_published_at="2026-12-14"),
+        row("new", company=" example inc ", title="DATA intern", location="Boston MA",
+            ats_published_at="2026-12-16"),
+        row("different", company="Example Inc", title="Data Intern", location="Boston, MA"),
+        row("duplicate", company="Example Inc", title="Data Intern", location="Boston, MA",
+            ats_published_at="2026-12-12"),
+        row("missing", company="Example Inc", title="Data Intern", location="Boston, MA"),
+    ]
+    details = " ".join(f"The team builds and tests component {i} for internal users." for i in range(18))
+    snapshot = CachedFixture(rows, {
+        "old": details,
+        "duplicate": details,
+        "new": details.replace("component 15", "module 15"),
+        "different": details.replace("builds and tests component", "researches complex models"),
+    })
+    queue = match(snapshot, {}, [], family="swe")["queue"]
+    assert {job["posting_id"] for job in queue} == {"new", "different", "missing"}
+
+
+def test_same_day_worksite_variants_keep_both_application_links():
+    boston = row("boston", location="Boston, MA", url="https://example.com/boston",
+                 first_seen_at="2026-12-17T17:00:00Z")
+    providence = row("providence", location="Providence, RI", url="https://example.com/providence")
+    desc = " ".join(f"The intern will modify system {i}, report on performance and validate its output."
+                    for i in range(70))
+    snapshot = CachedFixture([boston, providence], {"boston": desc, "providence": desc + " Apply this week."})
+    applicant = {"location": {"country": "US", "state": "MA", "city": "Boston"}, "relocate": "us"}
+    (job,) = match(snapshot, {"eligibility": applicant}, [], family="swe")["queue"]
+    assert job["posting_id"] == "boston"
+    assert job["worksites"] == [
+        {"posting_id": "boston", "location": "Boston, MA", "url": "https://example.com/boston"},
+        {"posting_id": "providence", "location": "Providence, RI", "url": "https://example.com/providence"},
+    ]
+    assert _compact_match_entry(job)["worksites"] == job["worksites"]
+    applicant["relocate"] = "none"
+    queue = match(snapshot, {"eligibility": applicant}, [], family="swe")["queue"]
+    assert [entry["eligibility_status"] for entry in queue] == ["passes_selected_checks", "excluded"]

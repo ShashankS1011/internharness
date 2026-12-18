@@ -4,6 +4,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from fractions import Fraction
+import re
+import unicodedata
 
 from .demand import FAMILIES, evidenced_skills, safe_url
 from .eligibility import GATES, validate_eligibility
@@ -263,6 +265,7 @@ def rank_candidates(snapshot, profile, stories, family, days):
     restrictions_map = index.get("restrictions", {})
     available_text = set(index.get("restriction_text_available", ()))
     candidates = []
+    identities = defaultdict(list)
     for row in snapshot.feed()["postings"]:
         if row["role_family"] != FAMILIES[family]:
             continue
@@ -299,5 +302,76 @@ def rank_candidates(snapshot, profile, stories, family, days):
             date.timestamp() if date is not None else float("-inf"),
         ))
 
+        if row["id"] in available_text:
+            identity = tuple(_identity_text(row[field]) for field in ("company", "title"))
+            identities[identity].append((candidates[-1], row))
 
-    return candidates
+    return _collapse_duplicates(snapshot, candidates, identities)
+
+
+def _identity_text(text):
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    return " ".join(re.findall(r"[^\W_]+[+#]*", normalized))
+
+
+def _shingles(words):
+    return set(zip(words, words[1:], words[2:]))
+
+
+def _near_identical(left, right, threshold):
+    return bool(left and right and len(left & right) >= threshold * len(left | right))
+
+
+def _same_worksite_outcomes(left, right):
+    def location_outcomes(item):
+        return {check["outcome"] for check in item["eligibility_quotes"] if check["gate"] == "location"}
+
+    return (left["eligibility_status"] == right["eligibility_status"]
+            and location_outcomes(left) == location_outcomes(right))
+
+
+def _collapse_duplicates(snapshot, candidates, identities):
+    repeated = [members for members in identities.values() if len(members) > 1]
+    selected = {candidate.item["posting_id"] for members in repeated for candidate, _ in members}
+    descriptions = {
+        posting_id: _identity_text(description)
+        for posting_id, description in snapshot.descriptions(selected)
+    } if selected else {}
+    duplicates = set()
+    for members in repeated:
+        ranked = sorted(members, key=lambda pair: (
+            -(_date_value(pair[1]["ats_published_at"]).timestamp() if pair[1]["ats_published_at"] else pair[0].timestamp),
+            -parse_time(pair[1]["first_seen_at"]).timestamp(), pair[0].item["posting_id"],
+        ))
+        retained = []
+        for candidate, row in ranked:
+            posting_id = candidate.item["posting_id"]
+            text = descriptions.get(posting_id)
+            if not text:
+                continue
+            worksite = _identity_text(row.get("location") or "")
+            published = (row["ats_published_at"] or "")[:10]
+            shingles = _shingles(text.split()) if len(text) >= 200 else set()
+            for previous, primary, similar_text, similar_shingles, worksites, same_day in retained:
+                if worksite in worksites and (
+                    text == similar_text or _near_identical(shingles, similar_shingles, 0.9)
+                ):
+                    duplicates.add(posting_id)
+                    break
+                if not (
+                    worksite and all(worksites) and published and published == same_day
+                    and len(text) >= 1000 and len(similar_text) >= 1000
+                    and _near_identical(shingles, similar_shingles, 0.98)
+                    and _same_worksite_outcomes(previous, candidate.item)
+                ):
+                    continue
+                duplicates.add(posting_id)
+                worksites.add(worksite)
+                previous.setdefault("worksites", [primary]).append({
+                    "posting_id": posting_id, "location": row["location"], "url": candidate.item["url"],
+                })
+                break
+            else:
+                primary = {"posting_id": posting_id, "location": row["location"], "url": candidate.item["url"]}
+                retained.append((candidate.item, primary, text, shingles, {worksite}, published))
+    return [candidate for candidate in candidates if candidate.item["posting_id"] not in duplicates]

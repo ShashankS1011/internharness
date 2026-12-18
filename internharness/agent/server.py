@@ -142,6 +142,7 @@ TRACKER_EVENT = obj({
     "ts": STRING, "note": NULLABLE_STRING, "posting": {"anyOf": [TRACKER_POSTING, {"type": "null"}]},
 }, required=["schema_version", "event_id", "posting_id", "status", "ts"])
 ELIGIBILITY_STATUS = enum("passes_selected_checks", "eligibility_unchecked", "check_eligibility", "excluded")
+WORKSITE = obj({"posting_id": STRING, "location": STRING, "url": STRING})
 MATCH_ENTRY = obj({
     "posting_id": STRING, "title": STRING, "company": STRING, "url": STRING,
     "eligibility_status": ELIGIBILITY_STATUS,
@@ -156,11 +157,12 @@ MATCH_ENTRY = obj({
     "matched_skills": array(STRING), "missing_skills": array(STRING),
     "fallback_matched": array(STRING), "fallback_missing": array(STRING),
 })
+MATCH_ENTRY["properties"]["worksites"] = array(WORKSITE)
 COMPACT_MATCH_ENTRY = obj({
     "posting_id": STRING, "company": STRING, "title": STRING, "url": STRING,
     "eligibility_status": ELIGIBILITY_STATUS, "reason": STRING, "date": STRING,
     "covered_core": COUNT, "total_core": COUNT, "fit_basis": STRING,
-    "missing_skills": array(STRING), "matched_skills": array(STRING),
+    "missing_skills": array(STRING), "matched_skills": array(STRING), "worksites": array(WORKSITE),
 }, required=[
     "posting_id", "company", "title", "url", "eligibility_status",
     "reason", "date", "covered_core", "total_core", "fit_basis", "missing_skills",
@@ -349,6 +351,8 @@ def _compact_match_entry(item):
     }
     if item["matched_skills"]:
         entry["matched_skills"] = item["matched_skills"]
+    if item.get("worksites"):
+        entry["worksites"] = item["worksites"]
     return entry
 
 
@@ -370,6 +374,8 @@ def _format_compact_match(queue, excluded_count):
         lines.append(
             f"{index}. {item['company']} — {item['title']}{link} [{item['date']}] {cov} | {elig}"
         )
+        if item.get("worksites"):
+            lines.append("   Worksites: " + ", ".join(site["location"] for site in item["worksites"]))
     return "\n".join(lines)
 
 
