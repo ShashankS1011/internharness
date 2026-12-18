@@ -311,3 +311,46 @@ def test_unavailable_description_download_preserves_complete_snapshot(tmp_path, 
     with pytest.raises(httpx.HTTPStatusError):
         snapshot.sync(tmp_path, transport=public_fixture.transport)
     assert snapshot.active_snapshot(tmp_path) == previous
+
+
+def test_sync_prunes_old_generations_after_their_readers_release_them(
+    tmp_path, public_fixture, monkeypatch,
+):
+    snapshot.sync(tmp_path, transport=public_fixture.transport)
+    reader = snapshot.active_snapshot(tmp_path)
+    reader_directory = reader.directory
+    cache = reader_directory.parent
+    unrelated = cache / "unrelated"
+    unrelated.mkdir()
+    abandoned = cache / (".incoming-" + "a" * 32)
+    abandoned.mkdir()
+    (abandoned / snapshot.FEED_FILE).touch()
+    for step in range(1, 6):
+        expire_cache(monkeypatch)
+        public_fixture.sha = f"{step:040x}"
+        current = snapshot.sync(tmp_path, transport=public_fixture.transport)
+    assert current.sha == f"{5:040x}"
+    assert not abandoned.exists()
+    assert unrelated.is_dir()
+    assert {path.name for path in cache.iterdir() if path.is_dir() and path != unrelated} == {
+        SHA_A, f"{4:040x}", f"{5:040x}",
+    }
+    assert reader.feed()["postings"][0]["id"] == POSTING_ID
+    assert reader.description(POSTING_ID) == DESCRIPTION
+    assert reader.index()["families"]["swe"]["analyzed"] == 1
+
+    del reader
+    assert snapshot.sync(tmp_path, transport=public_fixture.transport) == current
+    assert not reader_directory.exists()
+
+
+def test_old_feed_only_index_rebuilds_without_an_archive(tmp_path, public_fixture, monkeypatch):
+    public_fixture.description_status = 404
+    with monkeypatch.context() as previous_version:
+        previous_version.setattr(snapshot, "INDEX_VERSION", snapshot.INDEX_VERSION - 1)
+        snapshot.sync(tmp_path, transport=public_fixture.transport)
+
+    result = snapshot.active_snapshot(tmp_path)
+    assert not result.descriptions_available
+    assert result.index()["index_version"] == snapshot.INDEX_VERSION
+    assert result.index()["families"]["swe"]["analyzed"] == 0

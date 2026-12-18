@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
+from weakref import finalize
 
 import httpx
 
@@ -21,7 +22,8 @@ from ..enrich import sha256_text
 from ..feed import validate_feed
 from .demand import build_index
 from .local import (
-    json_bytes, open_absolute_directory, open_directory, read_regular, replace_regular, writer_lock,
+    fcntl, json_bytes, open_absolute_directory, open_directory, read_regular, replace_regular,
+    writer_lock,
 )
 
 REF_URL = "https://api.github.com/repos/arnoldokoye/internharness/git/ref/heads/data"
@@ -29,9 +31,14 @@ RAW = "https://raw.githubusercontent.com/arnoldokoye/internharness"
 FEED_FILE = "v1.json"
 DESCRIPTIONS_FILE = "descriptions.jsonl.gz"
 INDEX_FILE = "index.json"
-INDEX_VERSION = 3
+INDEX_VERSION = 4
 _INDEX_CACHE: dict[tuple[str, str | None], dict] = {}
 SHA = re.compile(r"[0-9a-f]{40}")
+GENERATION = re.compile(r"[0-9a-f]{40}(?:\.feed-only)?(?:\.repair-[0-9a-f]{32})?")
+STAGING = re.compile(r"\.incoming-[0-9a-f]{32}")
+GENERATION_FILES = {FEED_FILE, INDEX_FILE, DESCRIPTIONS_FILE, "manifest.json"}
+STAGING_FILE = re.compile(rf"\.(?:{'|'.join(map(re.escape, sorted(GENERATION_FILES)))})\.[0-9a-f]{{32}}")
+RETAINED_GENERATIONS = 2
 DIGEST = re.compile(r"[0-9a-f]{64}")
 ETAG = re.compile(r'(?:W/)?"[0-9a-f]{32,128}"')
 CACHE_TTL = timedelta(minutes=10)
@@ -141,15 +148,17 @@ class Snapshot:
 
     def index(self) -> dict:
         data = json.loads(self._read(INDEX_FILE, self.index_digest))
-        if data.get("index_version") == INDEX_VERSION or not self.descriptions_available:
+        if data.get("index_version") == INDEX_VERSION:
             return data
         key = (self.feed_digest, self.descriptions_digest)
         cached = _INDEX_CACHE.get(key)
         if cached is not None:
             return cached
         feed = self.feed()
-        descriptions_raw = self._read(DESCRIPTIONS_FILE, self.descriptions_digest, limit=MAX_GZIP)
-        descriptions = read_descriptions(descriptions_raw, {row["id"] for row in feed["postings"]})
+        descriptions = {}
+        if self.descriptions_available:
+            descriptions_raw = self._read(DESCRIPTIONS_FILE, self.descriptions_digest, limit=MAX_GZIP)
+            descriptions = read_descriptions(descriptions_raw, {row["id"] for row in feed["postings"]})
         rebuilt = {"schema_version": 1, "index_version": INDEX_VERSION, **build_index(feed, descriptions)}
         if len(_INDEX_CACHE) >= 8:
             _INDEX_CACHE.clear()
@@ -199,6 +208,7 @@ def _load_active(cache_path, cache, *, verify=False):
         if not re.fullmatch(rf"{re.escape(base)}(?:\.repair-[0-9a-f]{{32}})?", generation):
             raise CacheError()
         with open_directory(cache, (generation,)) as directory:
+            fcntl.flock(directory, fcntl.LOCK_SH)
             manifest = json.loads(read_regular(directory, "manifest.json", limit=MAX_REF))
             if (
                 manifest["schema_version"] != 1 or manifest["sha"] != sha
@@ -219,16 +229,19 @@ def _load_active(cache_path, cache, *, verify=False):
                 _verified_file(directory, INDEX_FILE, index_digest)
                 if complete:
                     _verified_file(directory, DESCRIPTIONS_FILE, descriptions_digest, limit=MAX_GZIP)
-        as_of = manifest["as_of"]
-        checked_at = pointer["checked_at"]
-        parse_time(as_of)
-        parse_time(checked_at)
-        etag = pointer["etag"]
-        return Snapshot(
-            cache_path / generation, sha, as_of, checked_at, complete,
-            etag if isinstance(etag, str) and ETAG.fullmatch(etag) else None,
-            feed_digest, index_digest, descriptions_digest,
-        )
+            as_of = manifest["as_of"]
+            checked_at = pointer["checked_at"]
+            parse_time(as_of)
+            parse_time(checked_at)
+            etag = pointer["etag"]
+            result = Snapshot(
+                cache_path / generation, sha, as_of, checked_at, complete,
+                etag if isinstance(etag, str) and ETAG.fullmatch(etag) else None,
+                feed_digest, index_digest, descriptions_digest,
+            )
+            # Keep the generation pinned for every read made through this snapshot.
+            finalize(result, os.close, os.dup(directory))
+            return result
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         raise CacheError() from None
 
@@ -237,6 +250,8 @@ def active_snapshot(root: Path, *, verify=False) -> Snapshot | None:
     try:
         root = root.resolve()
         with _open_cache(root) as cache:
+            # Prevent pruning between reading the pointer and pinning its generation.
+            fcntl.flock(cache, fcntl.LOCK_SH)
             return _load_active(root / "public-cache", cache, verify=verify)
     except FileNotFoundError:
         return None
@@ -316,6 +331,45 @@ def _publish(cache, sha, feed_raw, descriptions_raw, feed, descriptions):
     return generation
 
 
+def _remove_generation(cache, generation):
+    try:
+        with open_directory(cache, (generation,)) as directory:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            names = os.listdir(directory)
+            if any(name not in GENERATION_FILES and not STAGING_FILE.fullmatch(name) for name in names):
+                return
+            for name in names:
+                os.unlink(name, dir_fd=directory)
+            os.rmdir(generation, dir_fd=cache)
+    except OSError:
+        # Live readers and filesystem errors can defer cleanup to the next sync.
+        pass
+
+
+def _prune_generations(cache, current):
+    """Keep the active generation, one recent fallback, and any generations in use."""
+    fcntl.flock(cache, fcntl.LOCK_EX)
+    try:
+        with os.scandir(cache) as entries:
+            generations = [
+                (entry.stat(follow_symlinks=False).st_mtime_ns, entry.name)
+                for entry in entries
+                if entry.name != current and GENERATION.fullmatch(entry.name)
+                and entry.is_dir(follow_symlinks=False)
+            ]
+        generations.sort(reverse=True)
+        for _, generation in generations[RETAINED_GENERATIONS - 1:]:
+            _remove_generation(cache, generation)
+        for name in os.listdir(cache):
+            if STAGING.fullmatch(name):
+                _remove_generation(cache, name)
+    except OSError:
+        # The current pointer is already valid. Retry housekeeping on the next sync.
+        pass
+    finally:
+        fcntl.flock(cache, fcntl.LOCK_UN)
+
+
 def _refresh(cache_path, cache, client, previous, *, damaged):
     etag = previous.etag if previous and previous.descriptions_available else None
     ref_raw, new_etag = _get(client, REF_URL, MAX_REF, etag=etag, expected=(304,) if etag else ())
@@ -380,14 +434,18 @@ def sync(root: Path, *, offline: bool = False, transport=None) -> Snapshot | Non
             previous = None
             damaged = True
         if previous and timedelta(0) <= utcnow() - parse_time(previous.checked_at) < CACHE_TTL:
-            return previous
-        # No cookie jar state, credentials, proxy, or redirects are passed between requests.
-        headers = {"Accept-Encoding": "identity", "User-Agent": "InternHarness/0.1"}
-        with httpx.Client(
-            transport=transport, headers=headers, trust_env=False, timeout=5,
-            follow_redirects=False, event_hooks={"request": [_remove_cookie]},
-        ) as client:
-            return _refresh(cache_path, cache, client, previous, damaged=damaged)
+            result = previous
+        else:
+            # No cookie jar state, credentials, proxy, or redirects are passed between requests.
+            headers = {"Accept-Encoding": "identity", "User-Agent": "InternHarness/0.1"}
+            with httpx.Client(
+                transport=transport, headers=headers, trust_env=False, timeout=5,
+                follow_redirects=False, event_hooks={"request": [_remove_cookie]},
+            ) as client:
+                result = _refresh(cache_path, cache, client, previous, damaged=damaged)
+        del previous
+        _prune_generations(cache, result.directory.name)
+        return result
 
 
 def _remove_cookie(request):
