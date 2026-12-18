@@ -848,6 +848,15 @@ describe("role search expansion, typo tolerance, and location parsing", () => {
     assert.ok(!ids.includes("pm"));
   });
 
+  it("matches short acronyms like 'pm' on word boundaries instead of inside 'Development'", () => {
+    const extra = preparePostings([
+      makeRow({ id: "sw-dev", title: "Software Development Intern", category: "Software", location: "San Francisco, CA", states: ["CA"] }),
+      makeRow({ id: "pm-ca", title: "Product Management Intern", category: "Product", location: "San Francisco, CA", states: ["CA"] }),
+    ]);
+    const res = filterPostings(extra, { ...cloneDefaultFilters(), q: "pm intern california", sort: "best" }, { nowMs: NOW_MS });
+    assert.deepEqual(res.map((p) => p.id), ["pm-ca"]);
+  });
+
   it("expands 'data analyst intern nyc' and filters to NY while ranking Data Analyst first", () => {
     const parsed = parseSearchQuery("data analyst intern nyc");
     assert.equal(parsed.locationState, "NY");

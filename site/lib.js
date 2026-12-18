@@ -1092,16 +1092,23 @@ export function scoreSearchMatch(posting, parsedQuery) {
   const companyWords = posting.companyWords;
   const phrase = parsedQuery.roleTokens.join(" ");
 
+  const matchesDirect = (hay, words, needle) =>
+    needle.length <= 3 ? hasTerm(hay, words, needle) : hay.includes(needle);
+
   // 1. Direct exact phrase or all-tokens match (handles company names and exact titles).
-  if (phrase.length >= 2 && title.includes(phrase)) {
+  if (phrase.length >= 2 && matchesDirect(title, titleWords, phrase)) {
     bestScore = Math.max(bestScore, 130);
-  } else if (phrase.length >= 2 && company.includes(phrase)) {
+  } else if (phrase.length >= 2 && matchesDirect(company, companyWords, phrase)) {
     bestScore = Math.max(bestScore, 115);
   } else {
     let directHits = 0;
     let fuzzyHits = 0;
     for (const tok of parsedQuery.roleTokens) {
-      if (title.includes(tok) || company.includes(tok) || posting.locationLower.includes(tok)) {
+      if (
+        matchesDirect(title, titleWords, tok) ||
+        matchesDirect(company, companyWords, tok) ||
+        (tok.length > 3 && posting.locationLower.includes(tok))
+      ) {
         directHits++;
       } else if (fuzzyMatchWord(tok, titleWords) || fuzzyMatchWord(tok, companyWords)) {
         fuzzyHits++;
