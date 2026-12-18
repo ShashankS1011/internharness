@@ -707,3 +707,30 @@ def test_workday_sibling_fill_isolation_and_low_priority_upgrade_round_robin(tmp
     assert cache[wm_a[1]["id"]]["text"] == "Store #1234 specific pharmacy description."
     final_backlog = build_workday_backlog(state, cache, registry_path=registry)
     assert wm_a[1]["id"] not in [item["id"] for item in final_backlog]
+
+
+def test_new_sitemap_other_postings_never_delay_student_family_descriptions(tmp_path):
+    registry = tmp_path / "registry.csv"
+    registry.write_text(
+        "company,ats,token/tenant+site,source,verified_ok\n"
+        "CVS,workday,cvshealth/wd1/cvs_health_careers,curated,true\n"
+        "Walmart,workday,walmart/wd504/walmartexternal,curated,true\n"
+    )
+    cvs = "workday:cvshealth/wd1/cvs_health_careers"
+    wm = "workday:walmart/wd504/walmartexternal"
+    pharmacy = {
+        **_posting(cvs, "workday", "P9", "Pharmacy Intern", "https://cvshealth.wd1.myworkdayjobs.com/cvs_health_careers/job/P9"),
+        "role_family": "Other", "ats_published_at": "2026-12-17",
+    }
+    data = {
+        **_posting(wm, "workday", "D1", "Data Analyst Intern", "https://walmart.wd504.myworkdayjobs.com/walmartexternal/job/D1"),
+        "role_family": "Data", "ats_published_at": "2026-12-01",
+    }
+    state = apply_poll(
+        empty_state(),
+        [_poll_result(cvs, "workday", [pharmacy], complete=False), _poll_result(wm, "workday", [data], complete=False)],
+        observed_at="2026-12-17T10:00:00Z",
+    )
+    state["postings"][pharmacy["id"]]["title_source"] = "sitemap"
+    ids = [item["id"] for item in build_workday_backlog(state, {}, registry_path=registry)]
+    assert ids.index(data["id"]) < ids.index(pharmacy["id"])

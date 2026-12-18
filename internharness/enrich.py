@@ -535,13 +535,15 @@ def build_workday_backlog(state: dict, cache: dict, *, registry_path=None) -> li
     prov_missing_target, prov_missing_other = _split_grouped_missing(provisional_missing_groups)
     missing_target, missing_other = _split_grouped_missing(missing_groups)
 
+    # Student-facing families come first, whether a posting is new from a
+    # sitemap or still waiting for text; "Other" never delays them.
     ordered_tiers = (
         (True, _round_robin_by_title(prov_missing_target)),
-        (True, _round_robin_by_title(prov_missing_other)),
-        (True, _round_robin_by_title(provisional_upgrade_target)),
-        (True, _round_robin_by_title(provisional_upgrade_other)),
         (False, _round_robin_by_title(missing_target)),
+        (True, _round_robin_by_title(provisional_upgrade_target)),
+        (True, _round_robin_by_title(prov_missing_other)),
         (False, _round_robin_by_title(missing_other)),
+        (True, _round_robin_by_title(provisional_upgrade_other)),
         (False, _round_robin_by_title(upgrade_target)),
         (False, _round_robin_by_title(upgrade_other)),
     )
