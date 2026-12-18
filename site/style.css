@@ -81,6 +81,12 @@ select {
   outline-offset: 3px;
 }
 
+/* The onboarding heading takes focus so screen readers announce each step. It is not a control, so it gets no ring. */
+.onboarding-title:focus,
+.onboarding-title:focus-visible {
+  outline: none;
+}
+
 [hidden] {
   display: none !important;
 }
