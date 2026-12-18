@@ -677,3 +677,28 @@ describe("optionFor for locator-based clients", () => {
     assert.equal(kit.optionFor("#nope", "No").reason, "no_field");
   });
 });
+
+describe("hidden upload inputs and type-to-search menus", () => {
+  it("points file fields at the visible Attach button and marks school menus type-first", async () => {
+    const school = reactField("school--0", "School");
+    const { doc, win } = makeDoc([
+      el("div", { role: "group", "aria-label": "Resume/CV" }, [
+        el("div", { class: "label", text: "Resume/CV *" }),
+        el("button", { type: "button", id: "resume-attach", text: "Attach" }),
+        el("button", { type: "button", text: "Enter manually" }),
+        el("input", { id: "resume", type: "file", offsetParent: null }),
+      ]),
+      school.shell,
+    ], "job-boards.greenhouse.io");
+    const kit = IH._withDom(doc, win);
+    const fields = kit.scan().fields;
+    const resume = fields.find((f) => f.kind === "file");
+    assert.equal(resume.hint, "file_upload");
+    assert.equal(resume.trigger_sel, "#resume-attach");
+    const schoolField = fields.find((f) => f.label === "School");
+    assert.equal(schoolField.hint, "type_and_pick");
+    const result = await kit.fill({ [schoolField.id]: "Ohio State University" });
+    assert.equal(result.needs_click[0].hint, "type_and_pick");
+    assert.equal(school.input.clicked, false);
+  });
+});

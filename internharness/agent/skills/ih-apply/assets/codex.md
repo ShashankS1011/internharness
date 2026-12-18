@@ -24,8 +24,8 @@ click without moving the student's pointer. Do not use desktop computer use or S
     1 s, then `const o = await ih(\`optionFor(${JSON.stringify(field.sel)}, ${JSON.stringify([value, ...alternatives])})\`)`.
     If `o.ok`, `await pw.locator(o.sel).click()`. If not, press Escape and leave the field for the student.
     NEVER click an option `optionFor` did not return, and never pick one by position or by guessing.
-  - file: start `pw.waitForEvent("filechooser")`, then `await loc.click()`, then
-    `chooser.setFiles([resume_path])`. The extension asks the student to allow the upload; if they decline, tell
+  - file: start `pw.waitForEvent("filechooser")`, then click `pw.locator(field.trigger_sel || field.sel)` (the
+    visible Attach/Upload button), then `chooser.setFiles([resume_path])`. The extension asks the student to allow the upload; if they decline, tell
     them to attach the resume themselves.
 - After each dropdown, scan and check that field's value. If it is not the answer, tell the student which field
   is wrong; do not keep clicking. Never press Enter in dropdowns. Email and phone read back masked; that is normal.

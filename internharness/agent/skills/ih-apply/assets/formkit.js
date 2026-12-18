@@ -192,8 +192,22 @@
 			return parts.join(" > ");
 		}
 
-		const isLocationAutocomplete = ({ el, kind, ats, label }) => kind === "combobox" &&
-			(el.id === "candidate-location" || ats === "greenhouse" && /^location \(city\)$/i.test(label));
+		// Searchable menus that only list a first batch of options until you type: city and school.
+		const isTypeToSearch = ({ el, kind, ats, label }) => kind === "combobox" &&
+			(el.id === "candidate-location" || ats === "greenhouse" && /^location \(city\)$/i.test(label) ||
+				/\b(?:school|university|college|institution)\b/i.test(label));
+
+		// The visible button that opens the file picker. The file input itself is often hidden, and a
+		// click on a hidden input opens nothing.
+		function uploadTrigger(el, container) {
+			const scope = el.closest(GROUP) || container || el.parentElement;
+			const trigger = all(scope, 'button, [role="button"], label, a').find((node) => isVisible(node) &&
+				/\b(?:attach|upload|choose file|select file|browse)\b/i.test(textOf(node) || attr(node, "aria-label")) &&
+				!isRefusedAction(textOf(node)));
+			if (!trigger) return null;
+			const sel = selectorFor(trigger);
+			try { return d.querySelectorAll(sel).length === 1 ? sel : null; } catch { return null; }
+		}
 
 		function reg(spec) {
 			const id = "ih_" + registry.size;
@@ -204,8 +218,11 @@
 			const refused = isRefusedField(spec.el.type || kind, (section || "") + " " + label) ||
 				(spec.el.type === "submit" || kind === "combobox" && SUBMIT.test(textOf(spec.el)) ? "refused_submit" : null);
 			if (refused) out.refused = refused;
-			else if (kind === "file") out.hint = "file_upload";
-			else if (isLocationAutocomplete(spec)) out.hint = "type_and_pick";
+			else if (kind === "file") {
+				out.hint = "file_upload";
+				const trigger = uploadTrigger(spec.el, spec.container);
+				if (trigger) out.trigger_sel = trigger;
+			} else if (isTypeToSearch(spec)) out.hint = "type_and_pick";
 			if (kind === "radio" && spec.radios?.length > 1) out.option_sels = spec.radios.map(selectorFor);
 			if (options?.length) out.options = options;
 			if (section) out.section = section;
@@ -404,7 +421,7 @@
 					if (el.type === "submit" || kind === "combobox" && SUBMIT.test(textOf(el))) reason = "refused_submit";
 					else if (kind === "file") hint = "file_upload";
 					else if (kind === "combobox") {
-						if (isLocationAutocomplete(spec)) hint = "type_and_pick";
+						if (isTypeToSearch(spec)) hint = "type_and_pick";
 						else {
 							reason = await pickListbox(spec, value);
 							if (reason === "open_and_pick") { hint = reason; reason = null; }
