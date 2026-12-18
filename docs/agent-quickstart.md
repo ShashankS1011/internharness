@@ -37,7 +37,7 @@ Trust the workspace so Codex loads `.codex/config.toml`. Approve the save tools 
 1. Run `ih --root "$PWD" sync` in the workspace to download the public snapshot into `public-cache/`.
 2. Open your client in that workspace and start intake. Pick Software Engineering, Data, or AI/ML and say how much time you can spend each week. Share one excerpt or skip it.
 3. Read each pending claim word for word. If it is accurate, run the confirmation command shown during intake yourself. It includes the workspace path and proposal ID.
-4. Ask for `ih-plan` to get a small next project or `ih-match` to see roles and what eligibility details you still need to check. If you pick a role, `ih-tailor` builds a local draft. You review it and click Submit yourself.
+4. Ask for `ih-plan` to get a small next project or `ih-match` to see roles and what eligibility details you still need to check. If you pick a role, `ih-tailor` builds a local draft, and `ih-apply` prefills the application in your own browser and stops before Submit (Claude Code uses the Claude in Chrome extension, Codex uses the ChatGPT for Chrome extension, and Gemini/Antigravity writes a ready-to-paste prompt for Gemini in Chrome). You review every answer, check any consent boxes, and click Submit yourself.
 
 ## Privacy
 

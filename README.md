@@ -74,6 +74,7 @@ It asks what you're looking for (software, data or AI/ML), how much time you hav
 - *"Show me my best matches."* Your top roles, why each one fits, and anything you should double-check, like sponsorship.
 - *"What should I build next?"* A small project aimed at the skills your target roles keep asking for.
 - *"Help me apply to the second one."* A draft built only from your confirmed stories. You edit it and submit it yourself.
+- *"Fill in the application for the second one."* Your AI fills the form in your browser and stops before Submit. You check it and click Submit yourself. Claude Code uses the Claude in Chrome extension and Codex uses the ChatGPT for Chrome extension. Gemini gives you a ready prompt to paste into Gemini in Chrome.
 
 The [agent quickstart](docs/agent-quickstart.md) has every client's details. No AI? The same steps work as plain commands. Run `ih --help`.
 
@@ -94,7 +95,7 @@ Your profile, stories, plans and drafts are files in your own workspace folder. 
 
 **Is it really free?** Yes. The feed and the code are free and open source (MIT). The AI part runs on whatever plan you already have.
 
-**Does it apply to jobs for me?** No, never. It finds, ranks and drafts. You review everything and click Submit yourself.
+**Does it apply to jobs for me?** No. It finds, ranks, drafts and can fill in the form, but it always stops before Submit. You review everything and click Submit yourself.
 
 **How accurate are the "who can apply" filters?** In my last check, 97% of the jobs it hid really did rule the student out. When a posting is unclear, the job stays in your list marked "check eligibility" with the sentence to read, so it doesn't disappear. Always read the posting before you apply.
 
