@@ -17,7 +17,7 @@ from .eligibility import CLEARANCE_VALUES
 from .errors import error_message
 from .exercises import exercise
 from .fetch_details import load_local_description, match_with_details
-from .matching import effective_date, match
+from .matching import effective_date
 from .snapshot import CacheError, Snapshot, active_snapshot
 from .store import TRACKER_STATUSES, Store, confirmed_stories
 from .workflow import POSTING_DATA_NOTICE as NOTICE, build_packet, posting_snapshot, tracker_summary

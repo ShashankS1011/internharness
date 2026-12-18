@@ -6,7 +6,6 @@ import json
 import os
 import re
 import shlex
-import stat
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path

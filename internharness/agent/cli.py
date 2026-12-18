@@ -190,8 +190,6 @@ def _private_command(root, args):
         return _intake(store, args)
     if args.command == "confirm":
         return store.confirm(args.proposal_id)
-    from .matching import match
-    from .snapshot import active_snapshot
     from .workflow import build_packet, make_plan, posting_snapshot, review
 
     snapshot = active_snapshot(root)

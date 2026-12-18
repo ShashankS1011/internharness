@@ -13,7 +13,6 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from typing import Awaitable, Callable
-from urllib.parse import urlsplit
 
 from .poll import timestamp
 from .tags import MAX_DESCRIPTION_CHARS, html_to_text

@@ -5,7 +5,7 @@ import json
 import pytest
 
 from internharness import cli
-from internharness.history import build_seed_history, load_seed_history, map_url_to_posting_id
+from internharness.history import load_seed_history, map_url_to_posting_id
 from internharness.state import apply_poll, empty_state
 
 

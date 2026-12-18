@@ -4,7 +4,6 @@ import asyncio
 import gzip
 import json
 from datetime import datetime, timezone
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -20,14 +19,11 @@ from internharness.state import (
     empty_state,
     extract_active_posting_ids,
     extract_open_boards,
-    listing_hash,
 )
 from internharness.workday_details import HostTokenBucket, build_poll_metrics, valid_workday_details
 from internharness.workday_sitemap import (
     SITEMAP_MAX_BYTES,
-    SITEMAP_MAX_URLS,
     SitemapParseError,
-    WorkdaySitemapParser,
     parse_sitemap_xml,
     provisional_posting_from_sitemap_url,
     slug_to_provisional_text,

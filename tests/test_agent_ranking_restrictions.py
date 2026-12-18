@@ -12,7 +12,7 @@ from internharness.agent.eligibility import validate_eligibility
 from internharness.agent.matching import match
 from internharness.agent.restrictions import evaluate_restrictions, extract_restrictions
 from internharness.agent.server import PRIVATE_TOOLS, PUBLIC_TOOLS, ToolContext, match_result, profile_result
-from internharness.agent.snapshot import Snapshot, sync
+from internharness.agent.snapshot import sync
 from internharness.agent.store import Store
 from internharness.enrich import sha256_text
 from test_agent_snapshot import PublicFixture, posting

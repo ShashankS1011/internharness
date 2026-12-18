@@ -10,7 +10,7 @@ import pytest
 from internharness.enrich import enrich_state, parse_detail_response
 from internharness.feed import validate_feed
 from internharness.history import build_seed_history, map_url_to_posting_id
-from internharness.poll import detect_workday_intern_facets, poll_boards, retry_delay
+from internharness.poll import poll_boards, retry_delay
 from internharness.registry import Board
 from internharness.state import apply_poll, close_stale_postings, empty_state
 from internharness.tags import tag_posting

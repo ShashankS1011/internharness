@@ -3,10 +3,8 @@ import threading
 import time
 
 import httpx
-import pytest
 
 from internharness.agent import cli as agent_cli
-from internharness.agent.demand import build_index
 from internharness.agent.fetch_details import (
     GENERIC_USER_AGENT,
     MAX_AGENT_REQUESTS,

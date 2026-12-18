@@ -11,7 +11,7 @@ import httpx
 import yaml
 
 from internharness import cli, enrich
-from internharness.enrich import load_cache, save_cache
+from internharness.enrich import load_cache
 from internharness.registry import Board, shard_index
 from internharness.state import apply_poll, empty_state, listing_hash
 

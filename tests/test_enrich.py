@@ -1,7 +1,6 @@
 """Tests for description fetching, caching, host budgets, and incomplete-board detail closures."""
 
 import asyncio
-import json
 
 import httpx
 
@@ -545,27 +544,27 @@ def test_workday_backlog_priority_order_newest_first_and_grouping(tmp_path):
     wm = "workday:walmart/wd504/walmartexternal"
 
     other_new = {
-        **_posting(cvs, "workday", "P1", "Pharmacy Intern", f"https://cvshealth.wd1.myworkdayjobs.com/cvs_health_careers/job/P1"),
+        **_posting(cvs, "workday", "P1", "Pharmacy Intern", "https://cvshealth.wd1.myworkdayjobs.com/cvs_health_careers/job/P1"),
         "role_family": "Other",
         "ats_published_at": "2026-12-17",
     }
     other_dup = {
-        **_posting(cvs, "workday", "P2", "Pharmacy Intern - Store 1042", f"https://cvshealth.wd1.myworkdayjobs.com/cvs_health_careers/job/P2"),
+        **_posting(cvs, "workday", "P2", "Pharmacy Intern - Store 1042", "https://cvshealth.wd1.myworkdayjobs.com/cvs_health_careers/job/P2"),
         "role_family": "Other",
         "ats_published_at": "2026-12-15",
     }
     cs_old = {
-        **_posting(cvs, "workday", "S1", "Software Engineering Intern", f"https://cvshealth.wd1.myworkdayjobs.com/cvs_health_careers/job/S1"),
+        **_posting(cvs, "workday", "S1", "Software Engineering Intern", "https://cvshealth.wd1.myworkdayjobs.com/cvs_health_careers/job/S1"),
         "role_family": "CS",
         "ats_published_at": "2026-12-10",
     }
     ai_new = {
-        **_posting(wm, "workday", "A1", "Machine Learning Intern", f"https://walmart.wd504.myworkdayjobs.com/walmartexternal/job/A1"),
+        **_posting(wm, "workday", "A1", "Machine Learning Intern", "https://walmart.wd504.myworkdayjobs.com/walmartexternal/job/A1"),
         "role_family": "AI/ML",
         "ats_published_at": "2026-12-16",
     }
     wm_pharm = {
-        **_posting(wm, "workday", "WP1", "Pharmacy Intern", f"https://walmart.wd504.myworkdayjobs.com/walmartexternal/job/WP1"),
+        **_posting(wm, "workday", "WP1", "Pharmacy Intern", "https://walmart.wd504.myworkdayjobs.com/walmartexternal/job/WP1"),
         "role_family": "Other",
         "ats_published_at": "2026-12-16",
     }
@@ -623,7 +622,7 @@ def test_workday_sibling_fill_isolation_and_low_priority_upgrade_round_robin(tmp
         ])
     ]
     cvs_same = {
-        **_posting(cvs, "workday", "C0", "Pharmacy Pre-Grad Intern - WM", f"https://cvshealth.wd1.myworkdayjobs.com/cvs_health_careers/job/C0"),
+        **_posting(cvs, "workday", "C0", "Pharmacy Pre-Grad Intern - WM", "https://cvshealth.wd1.myworkdayjobs.com/cvs_health_careers/job/C0"),
         "role_family": "Other",
         "ats_published_at": "2026-12-10",
     }
