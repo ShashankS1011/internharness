@@ -121,9 +121,12 @@ def apply_poll(
         if last_success and observed <= _parse_ts(last_success):
             continue
         had_prior_success = bool(last_success)
-        complete = bool(result.get("complete", True))
         discovery_path = result.get("discovery_path")
         from_sitemap = discovery_path == "sitemap"
+        # A Workday siteMap.xml can list only part of a board (some list 100 URLs),
+        # so a sitemap pass adds postings but never proves one closed. Those boards
+        # fall back to the stale rule below.
+        complete = bool(result.get("complete", True)) and not from_sitemap
         rows = result.get("postings", [])
         ids = {row["id"] for row in rows}
         prior.update(ats=ats, last_success_at=observed_at, last_result_ids=sorted(ids), complete=complete)

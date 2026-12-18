@@ -289,7 +289,7 @@ def test_sitemap_filters_host_site_and_intern_word_boundaries():
 # --- 3. Merge semantics (new / existing / missing) and provisional detail replacement ---
 
 
-def test_sitemap_merge_preserves_existing_queues_new_first_and_reuses_two_miss_closure(tmp_path):
+def test_sitemap_merge_preserves_existing_and_never_closes_on_sitemap_absence(tmp_path):
     registry = tmp_path / "registry.csv"
     registry.write_text(
         "company,ats,token/tenant+site,source,verified_ok\n"
@@ -387,9 +387,9 @@ def test_sitemap_merge_preserves_existing_queues_new_first_and_reuses_two_miss_c
     with pytest.raises(ValueError, match="title_source"):
         validate_feed(main_feed | {"postings": [feed_by_id[new_pid] | {"title_source": "invalid"}]})
 
-    # 3. Missing posting gets missing_count=1 and stays open (no faster close).
+    # 3. A sitemap can list only part of a board, so absence from it is not a miss.
     rec_missing = state["postings"][disappearing_row["id"]]
-    assert rec_missing["missing_count"] == 1
+    assert rec_missing["missing_count"] == 0
     assert rec_missing["closed_at"] is None
 
     # 4. Backlog puts provisional new_pid at the FRONT ahead of non-provisional disappearing_row!
@@ -398,10 +398,12 @@ def test_sitemap_merge_preserves_existing_queues_new_first_and_reuses_two_miss_c
     assert backlog[0]["provisional"] is True
     assert "provisional" not in backlog[1]
 
-    # 5. Second consecutive miss closes disappearing_row (exact existing 2-miss rule).
+    # 5. A second sitemap pass without the posting still leaves it open. Only a list
+    # pass or the stale rule can close it.
     state = apply_poll(state, results, observed_at="2026-12-18T01:00:00Z")
-    assert state["postings"][disappearing_row["id"]]["missing_count"] == 2
-    assert state["postings"][disappearing_row["id"]]["closed_at"] == "2026-12-18T01:00:00Z"
+    assert state["postings"][disappearing_row["id"]]["missing_count"] == 0
+    assert state["postings"][disappearing_row["id"]]["closed_at"] is None
+    assert state["boards"][results[0]["board"]]["complete"] is False
 
 
 def test_provisional_fields_replaced_by_cxs_detail_direct_and_lambda_handoff(tmp_path):
@@ -934,3 +936,22 @@ def test_cli_poll_with_state_passes_open_boards_and_emits_sitemap_metrics(tmp_pa
     assert metrics["sitemap_urls_seen"] == 45
     assert metrics["sitemap_intern_candidates"] == 2
     assert metrics["new_postings_queued"] == 1
+
+
+def test_partial_sitemap_never_closes_open_postings():
+    """A siteMap.xml that lists only part of a board must not close the rest."""
+    board = "workday:acme/wd5/careers"
+    state = {"boards": {}, "postings": {}}
+    rows = [
+        {"id": f"{board}:R{i}", "company": "Acme", "title": f"Software Intern {i}", "location": "Austin, TX",
+         "url": f"https://acme.wd5.myworkdayjobs.com/careers/job/Austin-TX/Software-Intern_R{i}", "ats": "workday",
+         "first_seen_at": "2026-12-17T00:00:00Z", "ats_published_at": None}
+        for i in range(5)
+    ]
+    full_list = [{"board": board, "ats": "workday", "ok": True, "complete": True, "discovery_path": "list", "postings": rows}]
+    state = apply_poll(state, full_list, observed_at="2026-12-17T00:00:00Z")
+    partial = [{"board": board, "ats": "workday", "ok": True, "complete": True, "discovery_path": "sitemap", "postings": rows[:1]}]
+    for hour in ("01", "02", "03"):
+        state = apply_poll(state, partial, observed_at=f"2026-12-18T{hour}:00:00Z")
+    assert all(rec["closed_at"] is None for rec in state["postings"].values())
+    assert all(rec["missing_count"] == 0 for rec in state["postings"].values())
