@@ -366,3 +366,22 @@ def test_workday_backlog_groups_duplicates_and_respects_bounds(monkeypatch):
     assert len(backlog) == 7
     assert all(item["sibling_count"] == 20 for item in backlog)
     assert len(json.dumps(backlog, separators=(",", ":")).encode()) <= enrich.MAX_BACKLOG_BYTES
+
+
+def test_cli_poll_emits_structured_json_summary_with_failure_reasons(tmp_path, monkeypatch, capsys):
+    async def fake_poll(boards):
+        return [
+            {"board": BOARD, "ats": "greenhouse", "ok": False, "error": "ReadTimeout, retry budget exhausted",
+             "requests": 3, "postings": [], "statuses": [0, 0, 0]},
+        ]
+
+    monkeypatch.setattr(cli, "poll_boards", fake_poll)
+    shard = tmp_path / "shard.json"
+    assert cli.main(["poll", "--ats", "greenhouse", "--board", BOARD, "--out", str(shard)]) == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+    assert len(lines) == 1
+    metrics = json.loads(lines[0])
+    assert metrics["event"] == "poll_summary"
+    assert metrics["boards_attempted"] == 1
+    assert metrics["boards_ok"] == 0
+    assert metrics["board_failures"] == {"timeout": 1}

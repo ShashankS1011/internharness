@@ -133,12 +133,31 @@ def test_worker_details_only_fetch_its_successful_boards_and_stop_repeated_429()
             "jobPostingInfo": {"jobDescription": "<p>Requires Python</p>", "startDate": "2026-12-17"},
         })
 
+    from internharness.workday_details import HostTokenBucket
+
+    now_t = [0.0]
+
+    async def fast_sleep(sec):
+        now_t[0] += sec
+
+    bucket = HostTokenBucket(clock=lambda: now_t[0], sleeper=fast_sleep)
     asyncio.run(worker.fetch_details(
-        [limited, healthy, failed], results, lambda: 10, transport=httpx.MockTransport(respond),
+        [limited, healthy, failed], results, lambda: 30, transport=httpx.MockTransport(respond), bucket=bucket,
     ))
-    assert requested == [f"{limited.cxs}/job/first"] * 2 + [
-        f"{healthy.cxs}/job/open", f"{healthy.cxs}/job/gone", f"{healthy.cxs}/job/expired",
-        f"{healthy.cxs}/job/closure-message", f"{healthy.cxs}/job/empty",
+    # Limited host gets 2 CXS 429s and stops (never hits job page or skipped item).
+    assert [u for u in requested if limited.host in u] == [f"{limited.cxs}/job/first"] * 2
+    assert not any(outside.host in u or failed.host in u for u in requested)
+    # Healthy host fetches CXS first, and tries job page once only on non-429 non-explicit-gone failures.
+    healthy_reqs = [u for u in requested if healthy.host in u]
+    assert healthy_reqs == [
+        f"{healthy.cxs}/job/open",
+        f"{healthy.cxs}/job/gone",
+        f"https://{healthy.host}/careers/job/gone",
+        f"{healthy.cxs}/job/expired",
+        f"https://{healthy.host}/careers/job/expired",
+        f"{healthy.cxs}/job/closure-message",
+        f"{healthy.cxs}/job/empty",
+        f"https://{healthy.host}/careers/job/empty",
     ]
     assert results[0]["workday_details"] == {
         f"{limited.key}:first": {"outcome": "failed", "listing_hash": "a" * 64},
@@ -146,7 +165,7 @@ def test_worker_details_only_fetch_its_successful_boards_and_stop_repeated_429()
     assert "workday_details" not in results[2]
     assert results[1]["workday_details"] == {
         f"{healthy.key}:open": {
-            "outcome": "ok", "listing_hash": "a" * 64, "text": "Requires Python",
+            "outcome": "ok", "listing_hash": "a" * 64, "text": "Requires Python", "source": "cxs",
         },
         f"{healthy.key}:gone": {"outcome": "failed", "listing_hash": "a" * 64},
         f"{healthy.key}:expired": {"outcome": "failed", "listing_hash": "a" * 64},
@@ -402,3 +421,150 @@ def test_coordinator_runs_shards_one_at_a_time_by_default(monkeypatch):
     monkeypatch.setattr(coordinator.boto3, "client", lambda *a, **k: SimpleNamespace())
     assert coordinator.workday_urls(LAMBDA_CONTEXT) == []
     assert active["max"] == 1
+
+
+def test_worker_details_jsonld_fallback_non_429_only_and_sibling_metrics():
+    from internharness.workday_details import HostTokenBucket
+
+    b_fallback = Board("Inmar", "workday", "inmar", "wd1", "inmarcareers")
+    b_limited = Board("Limited", "workday", "limited", "wd5", "careers")
+    results = [
+        {"board": b_fallback.key, "ok": True},
+        {"board": b_limited.key, "ok": True},
+    ]
+    backlog = [
+        {
+            "id": f"{b_fallback.key}:R404",
+            "url": f"{b_fallback.cxs}/job/R404",
+            "listing_hash": "b" * 64,
+            "sibling_count": 14,
+        },
+        {
+            "id": f"{b_fallback.key}:R400",
+            "url": f"{b_fallback.cxs}/job/R400",
+            "listing_hash": "c" * 64,
+        },
+        {
+            "id": f"{b_limited.key}:R429",
+            "url": f"{b_limited.cxs}/job/R429",
+            "listing_hash": "d" * 64,
+        },
+    ]
+    seen_urls = []
+    seen_accept_encoding = []
+
+    job_page_html = (
+        '<html><head><script type="application/ld+json">'
+        '{"@type":"JobPosting","description":"<p>Build distributed systems in Python.</p>"}'
+        "</script></head></html>"
+    )
+
+    def respond(request):
+        url = str(request.url)
+        seen_accept_encoding.append(request.headers.get("accept-encoding"))
+        if url == worker.BACKLOG_URL:
+            return httpx.Response(200, json=backlog)
+        seen_urls.append(url)
+        if request.url.host == b_limited.host:
+            return httpx.Response(429, headers={"Retry-After": "0"})
+        if url.endswith("/wday/cxs/inmar/inmarcareers/job/R404"):
+            return httpx.Response(404)
+        if url.endswith("/wday/cxs/inmar/inmarcareers/job/R400"):
+            return httpx.Response(400)
+        if url.startswith(f"https://{b_fallback.host}/inmarcareers/job/"):
+            return httpx.Response(200, text=job_page_html)
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    now_t = [0.0]
+
+    async def fast_sleep(sec):
+        now_t[0] += sec
+
+    bucket = HostTokenBucket(clock=lambda: now_t[0], sleeper=fast_sleep)
+    stats = asyncio.run(worker.fetch_details(
+        [b_fallback, b_limited],
+        results,
+        lambda: 30,
+        transport=httpx.MockTransport(respond),
+        bucket=bucket,
+    ))
+    assert all("gzip" in (enc or "") for enc in seen_accept_encoding)
+    # 429 host MUST NEVER hit the public job page fallback.
+    assert not any(f"https://{b_limited.host}/careers/job/" in u for u in seen_urls)
+    assert [u for u in seen_urls if b_limited.host in u] == [f"{b_limited.cxs}/job/R429"] * 2
+
+    # Non-429 CXS errors (404 and 400) fell back once to the public job page and parsed JSON-LD.
+    assert results[0]["workday_details"][f"{b_fallback.key}:R404"] == {
+        "outcome": "ok",
+        "listing_hash": "b" * 64,
+        "text": "Build distributed systems in Python.",
+        "source": "jsonld",
+    }
+    assert results[0]["workday_details"][f"{b_fallback.key}:R400"]["source"] == "jsonld"
+    assert stats["attempted"] == 3
+    assert stats["ok"] == 2
+    assert stats["jsonld_fallback"] == 2
+    assert stats["sibling_filled"] == 14
+    assert stats["host_429"] == {b_limited.host: 2}
+    assert stats["failures"] == {"http_429": 1}
+
+
+def test_worker_handler_reuses_client_and_emits_structured_json_line(monkeypatch, capsys):
+    board_ok = Board("Acme", "workday", "acme", "wd5", "careers")
+    board_fail = Board("Blocked", "workday", "blocked", "wd1", "jobs")
+    shard = shard_index(board_ok, 8)
+    # Force both boards onto the same shard via monkeypatched select_boards.
+    seen_clients = []
+
+    async def fake_poll(boards, *, deep_cursors, remaining_poll_seconds, client=None):
+        seen_clients.append(client)
+        assert client is not None
+        assert "gzip" in client.headers.get("accept-encoding", "")
+        return [
+            {"board": board_ok.key, "ats": "workday", "ok": True, "requests": 2, "postings": [], "statuses": [200, 200]},
+            {"board": board_fail.key, "ats": "workday", "ok": False, "error": "HTTP 429, retry budget exhausted",
+             "requests": 3, "postings": [], "statuses": [429, 429, 429]},
+        ]
+
+    async def fake_fetch_details(boards, results, remaining_poll_seconds, *, client=None):
+        seen_clients.append(client)
+        return {
+            "attempted": 5, "ok": 4, "sibling_filled": 22, "jsonld_fallback": 1,
+            "failures": {"parse": 1}, "host_429": {board_ok.host: 1},
+        }
+
+    monkeypatch.setattr(worker, "load_registry", lambda: [board_ok, board_fail])
+    monkeypatch.setattr(worker, "select_boards", lambda boards, **kwargs: [board_ok, board_fail])
+    monkeypatch.setattr(worker, "fetch_state", lambda: {"boards": {}, "postings": {}})
+    monkeypatch.setattr(worker, "poll_boards", fake_poll)
+    monkeypatch.setattr(worker, "fetch_details", fake_fetch_details)
+    monkeypatch.setattr(worker.boto3, "client", lambda service: SimpleNamespace(put_object=lambda **k: None))
+    monkeypatch.setattr(worker, "now", lambda: "2026-12-18T00:00:00Z")
+
+    event = {"shard": shard, "of": 8, "bucket": "b", "key": f"workday/r/workday-{shard}.json"}
+    context = SimpleNamespace(get_remaining_time_in_millis=lambda: 600_000)
+    worker.handler(event, context)
+
+    # Exactly one AsyncClient was created and shared between poll_boards and fetch_details.
+    assert len(seen_clients) == 2 and seen_clients[0] is seen_clients[1]
+
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    json_lines = [json.loads(line) for line in lines if line.startswith("{")]
+    assert len(json_lines) == 1
+    metrics = json_lines[0]
+    assert metrics["event"] == "shard_summary"
+    assert metrics["shard"] == shard
+    assert metrics["of"] == 8
+    assert metrics["boards_attempted"] == 2
+    assert metrics["boards_ok"] == 1
+    assert metrics["board_failures"] == {"http_429": 1}
+    assert metrics["details_attempted"] == 5
+    assert metrics["details_ok"] == 4
+    assert metrics["details_sibling_filled"] == 22
+    assert metrics["details_jsonld_fallback"] == 1
+    assert metrics["detail_failures"] == {"parse": 1}
+    assert metrics["top_429_hosts"] == [
+        {"host": board_fail.host, "count": 3},
+        {"host": board_ok.host, "count": 1},
+    ]
+    assert isinstance(metrics["elapsed_seconds"], (int, float))

@@ -347,10 +347,10 @@ class HostTokenBucket:
                     return False
                 now = self._clock()
                 self._refill(state, now)
-                token_wait = (1.0 - state.tokens) / state.rate if state.tokens < 1.0 else 0.0
+                token_wait = (1.0 - state.tokens) / state.rate if state.tokens < 1.0 - 1e-9 else 0.0
                 retry_wait = max(0.0, state.blocked_until - now)
                 wait = max(token_wait, retry_wait)
-                if wait <= 0:
+                if wait <= 1e-9:
                     state.tokens = max(0.0, state.tokens - 1.0)
                     return True
                 if deadline is not None and now + wait >= deadline:

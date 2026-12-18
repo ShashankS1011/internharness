@@ -745,7 +745,7 @@ async def enrich_state(
             )
         async with httpx.AsyncClient(
             transport=transport,
-            headers={"User-Agent": "InternHarness/0.1", "Accept": "application/json, text/plain;q=0.9"},
+            headers={"User-Agent": "InternHarness/0.1", "Accept": "application/json, text/plain;q=0.9", "Accept-Encoding": "gzip"},
             timeout=httpx.Timeout(18, connect=8),
             trust_env=False,
         ) as client:

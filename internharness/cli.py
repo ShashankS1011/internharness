@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,7 +18,7 @@ from .history import build_seed_history, load_seed_history
 from .poll import poll_boards
 from .registry import ATS, load_registry, select_boards
 from .state import apply_poll, extract_deep_cursors, load_state
-from .workday_details import MAX_DETAILS_PER_SHARD, valid_workday_details
+from .workday_details import MAX_DETAILS_PER_SHARD, build_poll_metrics, valid_workday_details
 
 POSTING_FIELDS = {
     "id", "company", "title", "location", "url", "ats", "ats_published_at",
@@ -71,13 +72,27 @@ def run_poll(args) -> None:
         if missing := requested - {board.key for board in boards}:
             raise ValueError(f"boards outside the selection: {', '.join(sorted(missing))}")
     deep_cursors = extract_deep_cursors(load_state(args.state)) if getattr(args, "state", None) else {}
+    started = time.monotonic()
     if deep_cursors:
         results = asyncio.run(poll_boards(boards, deep_cursors=deep_cursors))
     else:
         results = asyncio.run(poll_boards(boards))
+    elapsed = time.monotonic() - started
     write_json(args.out, {"schema_version": 1, "observed_at": now(), "results": results})
     for line in summarize(results):
         print(line)
+    board_hosts = {
+        board.key: (board.host if board.ats == "workday" else (urlsplit(board.request()[1]).hostname or ""))
+        for board in boards
+    }
+    metrics = build_poll_metrics(
+        results,
+        board_hosts=board_hosts,
+        elapsed_seconds=elapsed,
+        shard=args.shard,
+        total=args.of,
+    )
+    print(json.dumps(metrics, ensure_ascii=False, separators=(",", ":"), sort_keys=True))
     if args.board:
         for row in results:
             detail = (

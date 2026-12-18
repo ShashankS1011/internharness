@@ -575,28 +575,42 @@ async def poll_board(
     return result
 
 
-async def poll_boards(
-    boards,
-    *,
-    transport=None,
-    deep_cursors: dict[str, dict[str, int]] | None = None,
-    observed_at: datetime | None = None,
-    remaining_poll_seconds=None,
-):
+DEFAULT_HTTP_HEADERS = {
+    "User-Agent": "InternHarness/0.1",
+    "Accept": "application/json, text/plain;q=0.9",
+    "Accept-Encoding": "gzip",
+}
+
+
+def make_http_client(*, transport=None) -> httpx.AsyncClient:
     if transport is None:
         transport = CookieFreeTransport(
             trust_env=False,
             limits=httpx.Limits(max_connections=64, max_keepalive_connections=32),
         )
-    obs_time = observed_at or datetime.now(timezone.utc)
-    cursors_by_board = deep_cursors or {}
-    async with httpx.AsyncClient(
+    return httpx.AsyncClient(
         transport=transport,
-        headers={"User-Agent": "InternHarness/0.1", "Accept": "application/json, text/plain;q=0.9"},
+        headers=dict(DEFAULT_HTTP_HEADERS),
         timeout=httpx.Timeout(18, connect=8),
         trust_env=False,
-    ) as client:
-        network = Network(client)
+    )
+
+
+async def poll_boards(
+    boards,
+    *,
+    transport=None,
+    client: httpx.AsyncClient | None = None,
+    deep_cursors: dict[str, dict[str, int]] | None = None,
+    observed_at: datetime | None = None,
+    remaining_poll_seconds=None,
+):
+    obs_time = observed_at or datetime.now(timezone.utc)
+    cursors_by_board = deep_cursors or {}
+
+    async def _run(active_client: httpx.AsyncClient):
+        network = Network(active_client)
+
         async def poll_one(board):
             return await poll_board(
                 network, board, deep_cursors=cursors_by_board.get(board.key), observed_at=obs_time,
@@ -626,3 +640,8 @@ async def poll_boards(
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+
+    if client is not None:
+        return await _run(client)
+    async with make_http_client(transport=transport) as owned_client:
+        return await _run(owned_client)
