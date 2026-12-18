@@ -13,6 +13,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .demand import ALL_SKILLS, evidenced_skills
+from .applicant import merge_applicant, validate_applicant
 from .eligibility import validate_eligibility
 from .local import (
     canonical_root, check_private_root, json_bytes, lock_descriptor, open_absolute_directory, open_directory,
@@ -20,8 +21,8 @@ from .local import (
 )
 
 SCHEMA_VERSION = 1
-TRACKER_STATUSES = ("saved", "prepared", "applied", "interview", "closed")
-PROFILE_FIELDS = frozenset({"target_family", "weekly_hours", "eligibility", "source_locators"})
+TRACKER_STATUSES = ("saved", "prepared", "prefilled", "applied", "interview", "closed")
+PROFILE_FIELDS = frozenset({"target_family", "weekly_hours", "eligibility", "applicant", "source_locators"})
 PLAN_FIELDS = frozenset({"selected_gap", "project", "dsa_cadence", "weekly_targets", "snapshot"})
 DOCUMENTS = {"profile": "profile.json", "stories": "stories.json", "plan": "plan.json"}
 TRACKER_FILE = "tracker.jsonl"
@@ -317,6 +318,10 @@ class Store:
             fields = {**fields, "eligibility": {**current, **updates}}
         elif section == "profile" and "eligibility" in document:
             validate_eligibility(document["eligibility"])
+        if "applicant" in fields:
+            fields = {**fields, "applicant": merge_applicant(document.get("applicant"), fields["applicant"])}
+        elif section == "profile" and "applicant" in document:
+            validate_applicant(document["applicant"], check_resume_exists=False)
         if "source_locators" in fields:
             previous = document.get("source_locators", [])
             fields = {**fields, "source_locators": list(dict.fromkeys(previous + fields["source_locators"]))}
@@ -530,6 +535,30 @@ class Store:
                 with _private_directory(packets, local_id, create=True) as packet:
                     _write_file(packet, "draft.md", draft.encode())
         return f"packets/{local_id}/draft.md"
+
+    def save_packet_file(self, local_id, filename, text):
+        if not LOCAL_ID.fullmatch(local_id):
+            raise ValueError("INVALID_INPUT: Invalid packet directory name.")
+        if "/" in filename or "\\" in filename or filename in {"", ".", ".."}:
+            raise ValueError("INVALID_INPUT: Invalid packet filename.")
+        with self._write() as directory:
+            with _private_directory(directory, "packets", create=True) as packets:
+                with _private_directory(packets, local_id, create=True) as packet:
+                    _write_file(packet, filename, text.encode())
+        return f"packets/{local_id}/{filename}"
+
+    def read_packet_file(self, local_id, filename):
+        if not LOCAL_ID.fullmatch(local_id):
+            raise ValueError("INVALID_INPUT: Invalid packet directory name.")
+        if "/" in filename or "\\" in filename or filename in {"", ".", ".."}:
+            raise ValueError("INVALID_INPUT: Invalid packet filename.")
+        try:
+            with self._directory() as directory, lock_descriptor(directory, shared=True):
+                with _private_directory(directory, "packets") as packets:
+                    with _private_directory(packets, local_id) as packet:
+                        return _read_file(packet, filename).decode("utf-8")
+        except (FileNotFoundError, NotADirectoryError):
+            return None
 
     def packet_fingerprints(self):
         fingerprints = {}
