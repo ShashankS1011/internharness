@@ -34,11 +34,11 @@ from internharness.workday_details import (
 STATE_URL = "https://raw.githubusercontent.com/arnoldokoye/internharness/data/state.json"
 BACKLOG_URL = "https://raw.githubusercontent.com/arnoldokoye/internharness/data/state/workday_backlog.json"
 WRITE_RESERVE_MS = 45_000
-DETAIL_SECONDS = 45
+DETAIL_SECONDS = 35
 BACKLOG_SECONDS = 3
 DETAIL_REQUEST_SECONDS = 6
 HOST_429_LIMIT = 2
-MAX_CONCURRENT_DETAIL_HOSTS = 24
+MAX_CONCURRENT_DETAIL_HOSTS = 8
 LOG = logging.getLogger(__name__)
 
 
@@ -142,7 +142,7 @@ async def fetch_details(
     active_bucket = bucket if bucket is not None else HostTokenBucket(
         initial_rate=0.5,
         min_rate=0.05,
-        max_rate=2.0,
+        max_rate=1.0,
         increase_step=0.05,
         max_429_streak=HOST_429_LIMIT,
         clock=loop.time,
