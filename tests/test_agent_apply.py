@@ -437,7 +437,81 @@ def test_f1_student_work_auth_sponsorship_knockouts_eeo_near_miss_and_gpa_opt_in
 
 
 # ---------------------------------------------------------------------------
-# 4. CLI `ih apply prepare` and MCP stdio round-trip
+# 4. Greenhouse application fields
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def greenhouse_application(tmp_path):
+    ws = tmp_path / "workspace"
+    pdf = _make_pdf(tmp_path / "resume.pdf")
+    snap = snapshot.sync(ws, transport=_fixture_for_ats("greenhouse", "https://job-boards.greenhouse.io/acme/jobs/1").transport)
+    store = Store(ws)
+    store.update("profile", {
+        "eligibility": {"location": {"country": "US", "state": "OH", "city": "Columbus"}},
+        "applicant": {"resume_path": str(pdf), "phone_country_code": "+1"},
+    })
+    return store, snap, pdf
+
+
+@pytest.mark.parametrize(("country", "expected"), [
+    ("US", "United States"),
+    ("gb", "United Kingdom"),
+    ("NZ", "New Zealand"),
+    ("Canada", "Canada"),
+])
+def test_country_answer_uses_english_name(greenhouse_application, country, expected):
+    store, snap, _ = greenhouse_application
+    store.update("profile", {"eligibility": {"location": {"country": country}}})
+    fields = [{"id": "country", "label": "Country", "kind": "combobox"}]
+    answer = prepare_apply(store, snap, POSTING_ID, fields=fields)["answers"][0]
+    assert answer["value"] == expected
+
+
+@pytest.mark.parametrize(("options", "expected"), [
+    ([], "United States"),
+    (["Canada +1", "United States +1"], "United States +1"),
+    (["Canada +1"], None),
+])
+def test_phone_country_uses_country_name_to_distinguish_shared_calling_code(greenhouse_application, options, expected):
+    store, snap, _ = greenhouse_application
+    fields = [{"id": "country", "label": "Country", "section": "Phone", "kind": "combobox", "options": options}]
+    answer = prepare_apply(store, snap, POSTING_ID, fields=fields)["answers"][0]
+    assert answer["value"] == expected
+
+
+def test_location_city_answer_includes_full_state_name(greenhouse_application):
+    store, snap, _ = greenhouse_application
+    fields = [{"id": "candidate-location", "label": "Location (City)", "kind": "combobox"}]
+    answer = prepare_apply(store, snap, POSTING_ID, fields=fields)["answers"][0]
+    assert answer["value"] == "Columbus, Ohio"
+
+
+def test_resume_cv_has_path_and_cover_letter_upload_is_optional(greenhouse_application):
+    store, snap, pdf = greenhouse_application
+    fields = [
+        {"id": "resume", "label": "Resume/CV *", "kind": "file", "required": True},
+        {"id": "cover", "label": "Cover Letter", "kind": "file"},
+    ]
+    answers = _by_id(prepare_apply(store, snap, POSTING_ID, fields=fields))
+    assert answers["resume"]["value"] == str(pdf.resolve())
+    assert answers["cover"] == {"id": "cover", "value": None, "reason": "optional"}
+
+
+@pytest.mark.parametrize(("relocate", "expected"), [("us", "Yes"), ("state", "Yes"), ("none", "No"), (None, None)])
+def test_relocation_answer_uses_explicit_preference(greenhouse_application, relocate, expected):
+    store, snap, _ = greenhouse_application
+    store.update("profile", {"eligibility": {"relocate": relocate}})
+    fields = [
+        {"id": "general", "label": "Are you willing to relocate?", "kind": "combobox"},
+        {"id": "specified", "label": "Are you willing to relocate to London?", "kind": "combobox"},
+    ]
+    answers = _by_id(prepare_apply(store, snap, POSTING_ID, fields=fields))
+    assert answers["general"]["value"] == expected
+    assert answers["specified"]["value"] is None
+
+
+# ---------------------------------------------------------------------------
+# 5. CLI `ih apply prepare` and MCP stdio round-trip
 # ---------------------------------------------------------------------------
 
 def test_cli_apply_prepare_and_tracker_prefilled(tmp_path, capsys):
@@ -465,11 +539,13 @@ def test_cli_apply_prepare_and_tracker_prefilled(tmp_path, capsys):
         ],
     }))
     assert main(["--root", str(ws), "apply", "prepare", POSTING_ID, "--fields", str(fields_file)]) == 0
-    mapped = json.loads(capsys.readouterr().out)
+    output = capsys.readouterr().out
+    mapped = json.loads(output)
+    assert output == json.dumps(mapped, ensure_ascii=False, separators=(",", ":")) + "\n"
     assert mapped["mode"] == "answers"
     assert mapped["answered_count"] == 1
     assert mapped["unanswered_count"] == 1
-    assert mapped["answers"][0]["value"] == "Jordan"
+    assert mapped["answers"][0] == {"id": "ih_0", "value": "Jordan"}
     assert mapped["answers"][1] == {"id": "ih_1", "value": None, "reason": "consent"}
 
     assert main(["--root", str(ws), "track", POSTING_ID, "prefilled", "--event-id", "pre-1"]) == 0
@@ -508,7 +584,7 @@ def test_mcp_apply_prepare_and_profile_applicant_over_stdio(tmp_path):
     assert sheet_res["structuredContent"]["data"]["mode"] == "sheet"
     assert not map_res.get("isError"), map_res
     answers = map_res["structuredContent"]["data"]["answers"]
-    assert answers[0]["value"] == "jordan.rivera@example.edu"
+    assert answers[0] == {"id": "ih_0", "value": "jordan.rivera@example.edu"}
     assert answers[1] == {"id": "ih_1", "value": None, "reason": "consent"}
     assert not track_res.get("isError"), track_res
     assert track_res["structuredContent"]["data"]["status"] == "prefilled"

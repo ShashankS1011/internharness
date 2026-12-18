@@ -15,6 +15,7 @@ from .applicant import (
     REQUIRED_FOR_APPLY,
     validate_applicant,
 )
+from .countries import COUNTRY_NAMES
 from .demand import safe_url
 from .eligibility import validate_eligibility
 from .fetch_details import load_local_description
@@ -200,6 +201,7 @@ ESSAY_RE = re.compile(
     re.IGNORECASE,
 )
 RESUME_FILE_RE = re.compile(r"\b(?:resume|curriculum\s+vitae|cv)\b", re.IGNORECASE)
+COVER_LETTER_FILE_RE = re.compile(r"\bcover\s+letter\b", re.IGNORECASE)
 FIRST_NAME_RE = re.compile(r"\b(?:legal\s+)?(?:first|given)\s+name\b", re.IGNORECASE)
 LAST_NAME_RE = re.compile(r"\b(?:legal\s+)?(?:last|family)\s+name\b|\bsurname\b", re.IGNORECASE)
 PREFERRED_NAME_RE = re.compile(r"\b(?:preferred(?:\s+first)?|chosen)\s+name\b|\bnickname\b", re.IGNORECASE)
@@ -217,6 +219,7 @@ CITY_RE = re.compile(r"\b(?:city|town)\b", re.IGNORECASE)
 STATE_RE = re.compile(r"\b(?:state|province|state\s*/\s*province|region)\b", re.IGNORECASE)
 COUNTRY_RE = re.compile(r"\bcountry(?:\s*/\s*region)?\b", re.IGNORECASE)
 LOCATION_RE = re.compile(r"^(?:current\s+)?location(?:\s*\(city\))?$", re.IGNORECASE)
+RELOCATE_RE = re.compile(r"^(?:(?:are\s+you|would\s+you\s+be)\s+)?willing\s+to\s+relocate\s*[?*]*$", re.IGNORECASE)
 SCHOOL_RE = re.compile(r"\b(?:school|university|college|institution|alma\s+mater)\b", re.IGNORECASE)
 DEGREE_RE = re.compile(r"\b(?:degree|education\s+level|highest\s+level\s+of\s+education)\b", re.IGNORECASE)
 MAJOR_RE = re.compile(
@@ -256,6 +259,11 @@ def _norm_key(text: str) -> str:
     cleaned = _norm(text).casefold()
     cleaned = re.sub(r"[*:\u2019'`\"]+", "", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _country_name(country: str) -> str:
+    code = country.upper()
+    return COUNTRY_NAMES.get({"UK": "GB", "USA": "US"}.get(code, code), country)
 
 
 def detect_ats(row: dict) -> str:
@@ -367,6 +375,7 @@ def _effective_details(profile: dict) -> dict:
 
     raw_gpa = applicant.get("gpa") if applicant.get("gpa") is not None else eligibility.get("gpa")
     allow_gpa = applicant.get("allow_gpa") is True
+    country = _norm(applicant.get("country") or loc.get("country"))
 
     return {
         "first_name": applicant.get("first_name"),
@@ -377,7 +386,8 @@ def _effective_details(profile: dict) -> dict:
         "phone_country_code": applicant.get("phone_country_code"),
         "city": applicant.get("city") or loc.get("city"),
         "state": applicant.get("state") or loc.get("state"),
-        "country": applicant.get("country") or loc.get("country"),
+        "country": _country_name(country) if country else None,
+        "relocate": eligibility.get("relocate"),
         "linkedin_url": applicant.get("linkedin_url"),
         "github_url": applicant.get("github_url"),
         "portfolio_url": applicant.get("portfolio_url"),
@@ -540,6 +550,14 @@ def _match_option(target: str, options: list[str], *, category: str = "generic")
     for opt in trimmed:
         if _norm_key(opt) == tkey:
             return opt
+    if category in {"country", "phone_country"}:
+        names = {tkey, *COUNTRY_ALIASES.get(tkey, ())}
+        matches = []
+        for opt in trimmed:
+            name = re.sub(r"\s*\(?\+\d+\)?$", "", opt).strip() if category == "phone_country" else opt
+            if _norm_key(_country_name(name)) in names:
+                matches.append(opt)
+        return matches[0] if len(matches) == 1 else None
     # 3. Category synonyms
     candidates: list[str] = []
     if category == "state":
@@ -547,8 +565,6 @@ def _match_option(target: str, options: list[str], *, category: str = "generic")
             candidates.append(US_STATES[tkey].casefold())
         elif tkey in US_STATE_NAME_TO_ABBR:
             candidates.append(US_STATE_NAME_TO_ABBR[tkey].casefold())
-    elif category == "country":
-        candidates.extend(COUNTRY_ALIASES.get(tkey, ()))
     elif category == "degree":
         for deg_key, syns in DEGREE_SYNONYMS.items():
             if tkey == deg_key or tkey in syns:
@@ -637,7 +653,7 @@ def _answer_field(field: dict, details: dict, drafts: list[dict[str, str]], comp
     combined = f"{section} {label}".strip() if section else label
 
     def ok(val: str) -> dict:
-        return {"id": fid, "value": val, "reason": None}
+        return {"id": fid, "value": val}
 
     def nope(reason: str) -> dict:
         return {"id": fid, "value": None, "reason": reason}
@@ -648,6 +664,8 @@ def _answer_field(field: dict, details: dict, drafts: list[dict[str, str]], comp
 
     # 2. File uploads
     if kind == "file":
+        if COVER_LETTER_FILE_RE.search(label):
+            return nope("optional")
         if RESUME_FILE_RE.search(label):
             return ok(details["resume_path"]) if details.get("resume_path") else nope("ask_student")
         return nope("ask_student")
@@ -859,6 +877,22 @@ def _answer_field(field: dict, details: dict, drafts: list[dict[str, str]], comp
         matched = _match_option(val, options, category="how_heard")
         return ok(matched) if matched is not None else nope("ask_student")
 
+    if RELOCATE_RE.fullmatch(label):
+        relocate = details.get("relocate")
+        if relocate is None:
+            return nope("unknown")
+        matched = _match_option("No" if relocate == "none" else "Yes", options)
+        return ok(matched) if matched is not None else nope("ask_student")
+
+    if LOCATION_RE.fullmatch(label):
+        city, state = details.get("city"), details.get("state")
+        if city and state:
+            country = _norm_key(details.get("country"))
+            if kind == "combobox" and country in {"united states", *COUNTRY_ALIASES["united states"]}:
+                state = US_STATES.get(_norm_key(state), state)
+            return ok(f"{city}, {state}")
+        return nope("ask_student")
+
     if CITY_RE.search(label) and not re.search(r"\bwork\s+location|prefer\w*\b", label, re.I):
         val = details.get("city")
         if not val:
@@ -877,14 +911,9 @@ def _answer_field(field: dict, details: dict, drafts: list[dict[str, str]], comp
         val = details.get("country")
         if not val:
             return nope("ask_student")
-        matched = _match_option(val, options, category="country")
+        category = "phone_country" if section.casefold() == "phone" else "country"
+        matched = _match_option(val, options, category=category)
         return ok(matched) if matched is not None else nope("ask_student")
-
-    if LOCATION_RE.match(label):
-        city, state = details.get("city"), details.get("state")
-        if city and state:
-            return ok(f"{city}, {state}")
-        return nope("ask_student")
 
     # Section-based EEO fallback (e.g., unnamed select inside an EEO section)
     if section and re.search(r"\b(?:eeo|equal\s+employment|voluntary\s+self)\b", section, re.I):

@@ -230,8 +230,8 @@ APPLY_SHEET = obj({
 })
 APPLY_ANSWER = obj({
     "id": STRING, "value": NULLABLE_STRING,
-    "reason": enum("ask_student", "essay", "consent", "attestation", "knockout", "unknown", None),
-})
+    "reason": enum("ask_student", "essay", "consent", "attestation", "knockout", "unknown", "optional"),
+}, required=["id", "value"])
 APPLY_ANSWERS = obj({
     "mode": {"const": "answers"},
     "posting_id": STRING,

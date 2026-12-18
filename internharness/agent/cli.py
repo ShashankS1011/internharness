@@ -387,7 +387,10 @@ def main(argv=None):
                 }, ensure_ascii=False, indent=2))
         else:
             result = _private_command(root, args)
-            print(json.dumps(result, ensure_ascii=False, indent=2))
+            if args.command == "apply" and args.fields is not None:
+                print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+            else:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
     except Exception as exc:
         print(f"ih: {error_message(exc)}", file=sys.stderr)
         return 1
