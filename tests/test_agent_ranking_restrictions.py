@@ -152,8 +152,8 @@ def test_location_residency_country_and_remote_us():
     by_id = {r["posting_id"]: r for r in match(snap, prof_us, [])["queue"]}
     assert by_id["remote_us"]["eligibility_status"] == "passes_selected_checks"
     assert by_id["onsite_ca"]["eligibility_status"] == "passes_selected_checks"
-    assert by_id["non_us"]["eligibility_status"] == "excluded"
-    assert by_id["belarus"]["eligibility_status"] == "excluded"
+    # Roles with no US location never reach the queue (same rule as the public site).
+    assert "non_us" not in by_id and "belarus" not in by_id
 
     # US student willing to relocate only within state (NY): onsite_ca conflicts, remote_us NEVER conflicts
     prof_state = {"target_family": "swe", "eligibility": {"location": {"country": "US", "state": "NY"}, "relocate": "state"}}

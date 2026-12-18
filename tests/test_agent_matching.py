@@ -295,3 +295,15 @@ def test_same_day_worksite_variants_keep_both_application_links():
     applicant["relocate"] = "none"
     queue = match(snapshot, {"eligibility": applicant}, [], family="swe")["queue"]
     assert [entry["eligibility_status"] for entry in queue] == ["passes_selected_checks", "excluded"]
+
+
+def test_match_lists_only_roles_with_a_us_location():
+    rows = [
+        row("athens", location="Athens, Greece", us_flag="Non-US"),
+        row("zipf", location="Zipf, Austria", us_flag="Unknown"),
+        row("placeholder", location="3 Locations", us_flag="Unknown"),
+        row("nyc", location="New York, NY", us_flag="US"),
+        row("mixed", location="Seattle, WA; London, UK", us_flag="Mixed"),
+    ]
+    result = match(CachedFixture(rows), {}, [], family="swe")
+    assert sorted(item["posting_id"] for item in result["queue"]) == ["mixed", "nyc"]

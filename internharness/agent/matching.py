@@ -7,6 +7,7 @@ from fractions import Fraction
 import re
 import unicodedata
 
+from ..site_feed import resolve_posting_geography
 from .demand import FAMILIES, evidenced_skills, safe_url
 from .eligibility import GATES, validate_eligibility
 from .restrictions import evaluate_restrictions, extract_restrictions
@@ -39,6 +40,12 @@ def effective_date(row):
                 published = seen
         return published, "ats"
     return (seen, "first_seen_exact") if seen else (None, "unknown")
+
+
+def is_us_role(row):
+    """Same rule as the public site: the role must have at least one US work location."""
+    place = resolve_posting_geography(row)
+    return place.flag in {"US", "Mixed"} and bool(place.us_locations)
 
 
 def demonstrated_skills(stories):
@@ -267,7 +274,7 @@ def rank_candidates(snapshot, profile, stories, family, days):
     candidates = []
     identities = defaultdict(list)
     for row in snapshot.feed()["postings"]:
-        if row["role_family"] != FAMILIES[family]:
+        if row["role_family"] != FAMILIES[family] or not is_us_role(row):
             continue
         effective, basis = effective_date(row)
         date = _date_value(effective)
