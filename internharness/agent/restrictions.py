@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
-import json
 import re
-import unicodedata
 from dataclasses import dataclass
-from pathlib import Path
 
+from ..places import (
+    STATE_CODES_SET,
+    STATE_NAME_TO_CODE,
+    STATE_PREFIX_CITY,
+    US_STATES,
+    WORLD_CITIES,
+    city_key as _city_key,
+    normalize_state as _normalize_state,
+)
 from ..tags import DEGREE_ORDER
 from .demand import BULLET, _heading, _line_spans
 from .requirement_scope import CLAUSE_BOUNDARY, EXAMPLE, PREFERRED
@@ -159,21 +165,6 @@ GPA_PATTERN = re.compile(
     r"|\b(?P<v3>\d\.\d{1,2})\+?\s*(?:minimum|min\.?|cumulative|overall)?\s*G\.?P\.?A\.?)\b",
     re.I,
 )
-US_STATES = {
-    "AL": "alabama", "AK": "alaska", "AZ": "arizona", "AR": "arkansas", "CA": "california",
-    "CO": "colorado", "CT": "connecticut", "DE": "delaware", "FL": "florida", "GA": "georgia",
-    "HI": "hawaii", "ID": "idaho", "IL": "illinois", "IN": "indiana", "IA": "iowa",
-    "KS": "kansas", "KY": "kentucky", "LA": "louisiana", "ME": "maine", "MD": "maryland",
-    "MA": "massachusetts", "MI": "michigan", "MN": "minnesota", "MS": "mississippi", "MO": "missouri",
-    "MT": "montana", "NE": "nebraska", "NV": "nevada", "NH": "new hampshire", "NJ": "new jersey",
-    "NM": "new mexico", "NY": "new york", "NC": "north carolina", "ND": "north dakota", "OH": "ohio",
-    "OK": "oklahoma", "OR": "oregon", "PA": "pennsylvania", "RI": "rhode island", "SC": "south carolina",
-    "SD": "south dakota", "TN": "tennessee", "TX": "texas", "UT": "utah", "VT": "vermont",
-    "VA": "virginia", "WA": "washington", "WV": "west virginia", "WI": "wisconsin", "WY": "wyoming",
-    "DC": "district of columbia",
-}
-STATE_NAME_TO_CODE = {name: code for code, name in US_STATES.items()}
-STATE_CODES_SET = frozenset(US_STATES)
 
 COUNTRY_ALIASES = (
     ("US", r"United\s+States|(?-i:USA?)\b"),
@@ -911,22 +902,6 @@ def _normalize_country(value):
         return None
     key = " ".join(value.lower().split())
     return COUNTRY_NAME_MAP.get(key, key.upper() if len(key) == 2 else None)
-
-
-def _normalize_state(value):
-    if not isinstance(value, str) or not value.strip():
-        return None
-    key = " ".join(value.lower().split())
-    return key.upper() if key.upper() in STATE_CODES_SET else STATE_NAME_TO_CODE.get(key)
-
-
-WORLD_CITIES = json.loads((Path(__file__).parent / "data" / "world_cities.json").read_text(encoding="utf-8"))
-STATE_PREFIX_CITY = re.compile(r"(?P<state>[A-Za-z]{2})\s*-\s*(?P<city>[A-Za-z][\w .'’-]*)")
-
-
-def _city_key(value):
-    value = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode().lower()
-    return " ".join(value.replace(".", "").split())
 
 
 def _place(text, *, field=False, geography_hint=""):
