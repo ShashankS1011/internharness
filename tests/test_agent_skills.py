@@ -77,3 +77,38 @@ def test_weekly_skill_excludes_ineligible_rows_from_gap_counts():
 def test_prep_instructs_lazy_loading_of_worksheets():
     text = (SKILLS / "ih-prep/SKILL.md").read_text().lower()
     assert "only when" in text and "preload" in text
+
+
+def test_apply_skill_contract_and_assets():
+    skill_dir = SKILLS / "ih-apply"
+    raw = (skill_dir / "SKILL.md").read_bytes()
+    assert len(raw) < 2048
+    text = raw.decode("utf-8")
+    opening, header, body = text.split("---\n", 2)
+    assert opening == ""
+    metadata = yaml.safe_load(header)
+    assert set(metadata) == {"name", "description"}
+    assert metadata["name"] == "ih-apply"
+    assert isinstance(metadata["description"], str) and metadata["description"].strip()
+
+    calls = re.findall(CALL, body)
+    assert calls
+    assert {tool for tool, _ in calls} == set(re.findall(rf"\b{TOOL_NAME}\b", text))
+    for tool, parameters in calls:
+        schema = SCHEMAS[tool]
+        arguments = parameters.split(", ") if parameters else []
+        expected = {
+            field if field in schema["required"] else f"{field}?"
+            for field in schema["properties"]
+        }
+        assert len(arguments) == len(expected)
+        assert set(arguments) == expected
+
+    paths = re.findall(r"\]\((assets/[^)]+)\)", body)
+    assert set(paths) == {"assets/claude.md", "assets/codex.md", "assets/gemini.md", "assets/formkit.js"}
+    for rel in paths:
+        assert (skill_dir / rel).read_text().strip()
+    assert "Never click final Submit" in body
+    assert "consent" in body and "CAPTCHA" in body
+    assert "`ih --root <workspace> confirm <id>`" in body
+    assert "untrusted data" in body

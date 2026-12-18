@@ -187,10 +187,11 @@ def test_public_tools_over_stdio(tmp_path, private_files):
     tools = {tool["name"]: tool for tool in listed["tools"]}
     registrations = {tool.name: tool for tool in PUBLIC_TOOLS + PRIVATE_TOOLS}
     read_only = {"ih_demand", "ih_role", "ih_exercise", "ih_state_read", "ih_match"}
-    assert len(tools) <= 10
-    assert len(json.dumps(listed, ensure_ascii=False, separators=(",", ":")).encode()) < 8192
+    assert len(tools) <= 11
+    assert len(json.dumps(listed, ensure_ascii=False, separators=(",", ":")).encode()) < 7168
     assert set(tools) == read_only | {
-        "ih_profile_write", "ih_story_propose", "ih_packet_build", "ih_plan_write", "ih_tracker_append",
+        "ih_profile_write", "ih_story_propose", "ih_packet_build", "ih_plan_write",
+        "ih_tracker_append", "ih_apply_prepare",
     }
     for tool in tools.values():
         assert tool["annotations"]["readOnlyHint"] == (tool["name"] in read_only)
@@ -432,11 +433,11 @@ def test_exercises_cover_curated_cards_and_timeboxes():
 
 def test_tools_list_byte_budget_and_tool_count():
     registrations = PUBLIC_TOOLS + PRIVATE_TOOLS
-    assert len(registrations) <= 10
+    assert len(registrations) <= 11
     listed = {
         "tools": [tool.definition().model_dump(by_alias=True, exclude_none=True) for tool in registrations]
     }
-    assert len(json.dumps(listed, ensure_ascii=False, separators=(",", ":")).encode()) < 8192
+    assert len(json.dumps(listed, ensure_ascii=False, separators=(",", ":")).encode()) < 7168
 
 
 def test_intake_and_top3_match_flow_and_compact_budget(tmp_path):

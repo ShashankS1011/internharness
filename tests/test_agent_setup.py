@@ -20,7 +20,7 @@ ADAPTERS = [
     ("gemini", ".gemini/settings.json", ".gemini/skills", "GEMINI.md", "@./AGENTS.md\n"),
     ("antigravity", ".agents/mcp_config.json", ".agents/skills", None, None),
 ]
-SKILLS = ("intake", "plan", "match", "tailor", "prep", "review")
+SKILLS = ("intake", "plan", "match", "tailor", "prep", "review", "apply")
 CANONICAL = Path(__file__).resolve().parents[1] / "internharness/agent/skills"
 
 
@@ -97,7 +97,7 @@ def test_workspace_setup_is_idempotent_and_preserves_local_data(
         assert generated[-1].read_text() == wrapper_text
     for skill in SKILLS:
         source = CANONICAL / f"ih-{skill}"
-        for canonical_file in source.rglob("*.md"):
+        for canonical_file in sorted(f for f in source.rglob("*") if f.is_file()):
             installed = workspace / skills / f"ih-{skill}" / canonical_file.relative_to(source)
             assert installed.read_bytes() == canonical_file.read_bytes()
             generated.append(installed)
