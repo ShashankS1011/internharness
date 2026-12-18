@@ -782,8 +782,14 @@ def _tag_class_years(title: str, text: str) -> dict | None:
     for source in (title, text):
         if not source:
             continue
-        for seg_off, seg in _iter_segments(source):
-            if _EEO_RE.search(seg):
+        for section, seg_off, seg in _iter_sectioned_segments(source):
+            if section == "preferred" or _EEO_RE.search(seg) or _HEDGED_SCOPE_RE.search(seg):
+                continue
+            if re.search(
+                r"\b(?:preferred|optional|not\s+required|need\s+not|"
+                r"not\s+(?:be\s+)?graduat\w*|exclude[sd]?|ineligible)\b",
+                seg, re.I,
+            ):
                 continue
             # 1. Bounded month-year range: "graduation date between September 2027 to August 2028"
             m = _GRAD_RANGE_RE.search(seg)

@@ -1,5 +1,7 @@
 """Unit tests for conservative eligibility rule tagging and HTML conversion."""
 
+import pytest
+
 from internharness.tags import MAX_DESCRIPTION_CHARS, MAX_EV_CHARS, html_to_text, model_tagger, tag_posting
 
 
@@ -83,6 +85,16 @@ def test_class_years_degree_term_and_work_mode():
     abbrev_tags = tag_posting("ML Intern", abbrev)
     assert abbrev_tags["degree"]["v"] == ["bachelors", "masters", "phd"]
     assert_valid_quotes(abbrev_tags, "ML Intern", abbrev)
+
+
+@pytest.mark.parametrize("text", [
+    "You must not be graduating in 2027.",
+    "Applicants must not graduate in 2028.",
+    "Preferred Qualifications\nGraduation year 2027.",
+    "Graduation year 2027 is preferred.",
+])
+def test_class_year_tag_omits_prohibited_or_preferred_years(text):
+    assert "class_years" not in tag_posting("Software Engineering Intern", text)
 
 
 def test_open_ended_graduation_and_tech_jargon_are_omitted():
