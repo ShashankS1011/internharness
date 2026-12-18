@@ -85,31 +85,30 @@ DEGREE_SYNONYMS = {
 }
 
 EEO_DECLINE_PHRASES = (
-    "decline to self-identify",
-    "decline to self identify",
-    "decline to identify",
-    "decline to answer",
-    "decline to state",
-    "decline to disclose",
-    "decline",
-    "i don't wish to answer",
-    "i dont wish to answer",
-    "i do not wish to answer",
-    "i do not wish to self-identify",
-    "i do not wish to self identify",
-    "i do not want to answer",
-    "i do not want to disclose",
-    "prefer not to say",
-    "prefer not to answer",
-    "prefer not to disclose",
-    "i prefer not to answer",
-    "i prefer not to say",
-    "i prefer not to disclose",
-    "choose not to disclose",
-    "choose not to self-identify",
-    "choose not to self identify",
-    "do not wish to disclose",
-    "not disclosed",
+    DEFAULT_EEO_DECLINE,
+    "I don't wish to answer",
+    "Prefer not to say",
+    "I do not wish to self-identify",
+    "Choose not to disclose",
+    "Decline to answer",
+    "Decline to self identify",
+    "Decline to identify",
+    "Decline to state",
+    "Decline to disclose",
+    "Decline",
+    "I do not wish to answer",
+    "I do not wish to self identify",
+    "I do not want to answer",
+    "I do not want to disclose",
+    "Prefer not to answer",
+    "Prefer not to disclose",
+    "I prefer not to answer",
+    "I prefer not to say",
+    "I prefer not to disclose",
+    "Choose not to self-identify",
+    "Choose not to self identify",
+    "Do not wish to disclose",
+    "Not disclosed",
 )
 
 HOW_HEARD_WEBSITE_SYNONYMS = (
@@ -172,9 +171,15 @@ OVER_18_RE = re.compile(
     re.IGNORECASE,
 )
 EEO_GENDER_RE = re.compile(r"\b(?:gender(?:\s+identity)?|sex)\b", re.IGNORECASE)
-EEO_RACE_RE = re.compile(r"\b(?:race|ethnicit\w*|hispanic\s+or\s+latino)\b", re.IGNORECASE)
+EEO_RACE_RE = re.compile(r"\b(?:race|ethnicit\w*|hispanic|latin[oa])\b", re.IGNORECASE)
 EEO_VETERAN_RE = re.compile(r"\b(?:veteran|protected\s+veteran|military\s+status)\b", re.IGNORECASE)
 EEO_DISABILITY_RE = re.compile(r"\b(?:disabilit\w*|voluntary\s+self-?identification\s+of\s+disability)\b", re.IGNORECASE)
+EEO_LABELS = (
+    ("gender", EEO_GENDER_RE),
+    ("race", EEO_RACE_RE),
+    ("veteran", EEO_VETERAN_RE),
+    ("disability", EEO_DISABILITY_RE),
+)
 
 SPONSORSHIP_RE = re.compile(
     r"\b(?:require\s+(?:now\s+or\s+in\s+the\s+future\s+)?(?:visa\s+|immigration\s+)?sponsorship|"
@@ -259,6 +264,9 @@ def _norm_key(text: str) -> str:
     cleaned = _norm(text).casefold()
     cleaned = re.sub(r"[*:\u2019'`\"]+", "", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()
+
+
+EEO_DECLINE_KEYS = frozenset(map(_norm_key, EEO_DECLINE_PHRASES))
 
 
 def _country_name(country: str) -> str:
@@ -371,7 +379,6 @@ def _effective_details(profile: dict) -> dict:
 
     eeo_raw = applicant.get("eeo") or {}
     eeo = {field: eeo_raw.get(field) or DEFAULT_EEO_DECLINE for field in EEO_FIELDS}
-    eeo_custom = {field: bool(eeo_raw.get(field)) for field in EEO_FIELDS}
 
     raw_gpa = applicant.get("gpa") if applicant.get("gpa") is not None else eligibility.get("gpa")
     allow_gpa = applicant.get("allow_gpa") is True
@@ -406,7 +413,6 @@ def _effective_details(profile: dict) -> dict:
         "start_availability": applicant.get("start_availability"),
         "how_did_you_hear": applicant.get("how_did_you_hear") or DEFAULT_HOW_DID_YOU_HEAR,
         "eeo": eeo,
-        "eeo_custom": eeo_custom,
         "resume_path": resume_path,
     }
 
@@ -505,34 +511,26 @@ def _match_yes_no(want_yes: bool, options: list[str]) -> str | None:
     return None
 
 
-def _match_eeo(choice: str, is_custom: bool, options: list[str]) -> str | None:
-    if not options:
-        return choice
-    trimmed = [_norm(o) for o in options if _norm(o)]
+def _eeo_answer(fid: str, choice: str, options: list[str]) -> dict:
     choice_key = _norm_key(choice)
-    # 1. Exact trimmed match
-    for opt in trimmed:
-        if opt == choice:
-            return opt
-    # 2. Normalized exact match
-    for opt in trimmed:
+    is_decline = choice_key in EEO_DECLINE_KEYS
+    if not options:
+        answer = {"id": fid, "value": choice}
+        if is_decline:
+            answer["alternatives"] = [
+                phrase for phrase in EEO_DECLINE_PHRASES if _norm_key(phrase) != choice_key
+            ]
+        return answer
+    if choice in options:
+        return {"id": fid, "value": choice}
+    for opt in options:
         if _norm_key(opt) == choice_key:
-            return opt
-    # 3. Decline synonyms ONLY when target is decline
-    if not is_custom or choice_key in EEO_DECLINE_PHRASES:
-        for opt in trimmed:
-            key = _norm_key(opt)
-            if key in EEO_DECLINE_PHRASES:
-                return opt
-        for opt in trimmed:
-            key = _norm_key(opt)
-            if any(phrase in key for phrase in (
-                "decline to self", "decline to answer", "decline to state",
-                "do not wish to", "dont wish to", "prefer not to", "choose not to",
-                "do not want to answer",
-            )):
-                return opt
-    return None
+            return {"id": fid, "value": opt}
+    if is_decline:
+        for opt in options:
+            if _norm_key(opt) in EEO_DECLINE_KEYS:
+                return {"id": fid, "value": opt}
+    return {"id": fid, "value": None, "reason": "ask_student"}
 
 
 def _match_option(target: str, options: list[str], *, category: str = "generic") -> str | None:
@@ -728,17 +726,9 @@ def _answer_field(field: dict, details: dict, drafts: list[dict[str, str]], comp
         return nope("ask_student")
 
     # 6. EEO / Voluntary Self-Identification (strict matching, default Decline to self-identify)
-    for eeo_key, pattern in (
-        ("gender", EEO_GENDER_RE),
-        ("race", EEO_RACE_RE),
-        ("veteran", EEO_VETERAN_RE),
-        ("disability", EEO_DISABILITY_RE),
-    ):
+    for eeo_key, pattern in EEO_LABELS:
         if pattern.search(label):
-            choice = details["eeo"][eeo_key]
-            is_custom = details["eeo_custom"][eeo_key]
-            matched = _match_eeo(choice, is_custom, options)
-            return ok(matched) if matched is not None else nope("ask_student")
+            return _eeo_answer(fid, details["eeo"][eeo_key], options)
 
     # 7. Sponsorship & Work Authorization
     if SPONSORSHIP_RE.search(label):
@@ -917,15 +907,9 @@ def _answer_field(field: dict, details: dict, drafts: list[dict[str, str]], comp
 
     # Section-based EEO fallback (e.g., unnamed select inside an EEO section)
     if section and re.search(r"\b(?:eeo|equal\s+employment|voluntary\s+self)\b", section, re.I):
-        for eeo_key, pattern in (
-            ("gender", EEO_GENDER_RE),
-            ("race", EEO_RACE_RE),
-            ("veteran", EEO_VETERAN_RE),
-            ("disability", EEO_DISABILITY_RE),
-        ):
+        for eeo_key, pattern in EEO_LABELS:
             if pattern.search(combined):
-                matched = _match_eeo(details["eeo"][eeo_key], details["eeo_custom"][eeo_key], options)
-                return ok(matched) if matched is not None else nope("ask_student")
+                return _eeo_answer(fid, details["eeo"][eeo_key], options)
 
     return nope("unknown")
 

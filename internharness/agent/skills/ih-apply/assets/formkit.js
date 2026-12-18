@@ -5,7 +5,7 @@
 	const SUBMIT = /\b(?:submit|apply|send|finish|complete)\b/i;
 	const NEXT = /\b(?:continue|next)\b/i;
 	const CONSENT = /\b(?:agree|consent|terms|acknowledg\w*|attest\w*|certif\w*|privacy|signature|e-?sign|ai[- ]?use|ai\s+usage|artificial\s+intelligence|biometric|pledge)\b/i;
-	const SENSITIVE = /\b(?:legal|visa|immigra\w*|age|18 years|criminal|convict\w*|background check|sponsor\w*|authori[sz]\w*|right to work|work eligib\w*|citizen\w*|eeo|equal employment|demographic\w*|self[- ]identif\w*|gender|race|ethnic\w*|disab\w*|veteran\w*|military)\b/i;
+	const SENSITIVE = /\b(?:legal|visa|immigra\w*|age|18 years|criminal|convict\w*|background check|sponsor\w*|authori[sz]\w*|right to work|work eligib\w*|citizen\w*|eeo|equal employment|demographic\w*|self[- ]identif\w*|gender|race|ethnic\w*|hispanic|latin[oa]|disab\w*|veteran\w*|military)\b/i;
 	const FRAME_SRC = /greenhouse\.io|icims\.com|myworkdayjobs\.com|lever\.co|ashbyhq\.com|workable\.com|smartrecruiters\.com|job_app|\/apply/i;
 	const PLACEHOLDER = /^select\s*(one|\.\.\.)?$/i;
 	const FIELD = ".field, .application-question, .form-group";

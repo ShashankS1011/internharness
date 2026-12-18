@@ -510,6 +510,45 @@ def test_relocation_answer_uses_explicit_preference(greenhouse_application, relo
     assert answers["specified"]["value"] is None
 
 
+@pytest.mark.parametrize(("label", "options", "expected"), [
+    ("Gender", ["Male", "Female", "Prefer not to say"], "Prefer not to say"),
+    ("Race/Ethnicity", ["Asian", "Choose not to disclose"], "Choose not to disclose"),
+    ("Hispanic/Latino", ["Yes", "No", "I do not wish to self-identify"], "I do not wish to self-identify"),
+    ("Veteran Status", ["Protected veteran", "Decline to answer"], "Decline to answer"),
+    ("Disability Status", ["Yes", "No", "I don't wish to answer"], "I don't wish to answer"),
+    ("Gender", ["Male", "Female", "Prefer not to say publicly: Female"], None),
+])
+def test_eeo_decline_matches_complete_option(greenhouse_application, label, options, expected):
+    store, snap, _ = greenhouse_application
+    fields = [{"id": "eeo", "label": label, "kind": "combobox", "options": options}]
+    answer = prepare_apply(store, snap, POSTING_ID, fields=fields)["answers"][0]
+    if expected is None:
+        assert answer == {"id": "eeo", "value": None, "reason": "ask_student"}
+    else:
+        assert answer == {"id": "eeo", "value": expected}
+
+
+def test_eeo_decline_offers_alternatives_only_for_declines(greenhouse_application):
+    store, snap, _ = greenhouse_application
+    store.update("profile", {"applicant": {"eeo": {"gender": "Non-binary", "veteran": "Decline to answer"}}})
+    fields = [
+        {"id": "gender", "label": "Gender", "kind": "combobox", "options": []},
+        {"id": "race", "label": "Race/Ethnicity", "kind": "combobox", "options": []},
+        {"id": "veteran", "label": "Veteran Status", "kind": "combobox"},
+    ]
+    answers = _by_id(prepare_apply(store, snap, POSTING_ID, fields=fields))
+    assert answers["gender"] == {"id": "gender", "value": "Non-binary"}
+    assert answers["race"]["value"] == "Decline to self-identify"
+    assert {
+        "I don't wish to answer", "Prefer not to say", "I do not wish to self-identify",
+        "Choose not to disclose", "Decline to answer",
+    } <= set(answers["race"]["alternatives"])
+    assert answers["veteran"]["value"] == "Decline to answer"
+    assert "Decline to self-identify" in answers["veteran"]["alternatives"]
+    for field in ("race", "veteran"):
+        assert answers[field]["value"] not in answers[field]["alternatives"]
+
+
 # ---------------------------------------------------------------------------
 # 5. CLI `ih apply prepare` and MCP stdio round-trip
 # ---------------------------------------------------------------------------

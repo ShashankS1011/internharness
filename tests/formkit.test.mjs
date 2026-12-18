@@ -623,7 +623,7 @@ describe("Greenhouse live form regressions", () => {
     assert.equal(IH.matchOption("United State", ["United States"]), null);
     for (const label of [
       "Legal eligibility", "Visa sponsorship", "Authorized to work", "Work authorization",
-      "EEO", "Disability status", "Veteran status", "Candidate consent",
+      "EEO", "Hispanic/Latino", "Disability status", "Veteran status", "Candidate consent",
     ]) {
       assert.equal(IH.matchOption("Yes", ["Yes, I agree"], label), null, label);
     }
