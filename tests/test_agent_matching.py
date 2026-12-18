@@ -6,7 +6,6 @@ from internharness.agent.demand import build_index
 from internharness.agent.matching import effective_date, match
 from internharness.agent.server import _compact_match_entry, _format_compact_match
 from internharness.enrich import sha256_text
-from internharness.tags import MAX_EV_CHARS
 from test_agent_snapshot import posting
 
 
@@ -41,23 +40,22 @@ def tagged(posting_id, key, value, quote, **changes):
 def story(*skills, status="confirmed", level="demonstrated"):
     return {
         "status": status, "level": level, "skill_ids": skills,
-        "claims": [{"claim_id": skill, "text": f"I built a project using {skill}."} for skill in skills],
+        "claims": [{"claim_id": skill, "text": f"I built a project using {skill}."} for skill in skills]
+        or [{"claim_id": "notes", "text": "I wrote notes by hand."}],
     }
 
 
-@pytest.mark.parametrize("gate,value,key,pass_value,conflict_value,quote", [
-    ("citizenship", "non_us_citizen", "citizenship", "not_required", "required", "US citizenship required."),
-    ("needs_sponsorship", True, "sponsorship", "offered", "not_offered", "No sponsorship is available."),
-    ("class_year", 2027, "class_years", [2027, 2028], [2028], "Graduation year 2028."),
-    ("degree", "bachelors", "degree", ["bachelors", "masters"], ["phd"], "PhD Intern."),
+@pytest.mark.parametrize("gate,value,quote,accepted", [
+    ("citizenship", "non_us_citizen", "US citizenship required.", "US citizenship is not required."),
+    ("needs_sponsorship", True, "No sponsorship is available.", "Visa sponsorship is available."),
+    ("class_year", 2027, "Applicants must be graduating in 2028.", "Applicants must be graduating in 2027."),
+    ("degree", "bachelors", "Applicants must be enrolled in a PhD program.",
+     "Applicants must be pursuing a Bachelor's or Master's degree."),
 ])
-def test_explicit_conflicts_rank_last(gate, value, key, pass_value, conflict_value, quote):
-    conflict = tagged("a_conflict", key, conflict_value, quote)
-    passing = tagged("z_pass", key, pass_value, "Pass evidence.")
-    unknown = row("pending", tags=conflict["tags"])
-    text = "Requirements:\nPython experience.\n"
-    snapshot = CachedFixture([unknown, conflict, passing], {
-        "a_conflict": text, "pending": text, "z_pass": "Welcome to our team.",
+def test_explicit_conflicts_rank_last(gate, value, quote, accepted):
+    snapshot = CachedFixture([row("pending"), row("a_conflict"), row("z_pass")], {
+        "a_conflict": f"{quote}\nRequirements:\nPython experience.",
+        "z_pass": accepted,
     })
     profile = {"target_family": "swe", "eligibility": {gate: value}}
 
@@ -66,11 +64,11 @@ def test_explicit_conflicts_rank_last(gate, value, key, pass_value, conflict_val
     assert passing["eligibility_status"] == "passes_selected_checks"
     assert passing["score"] is None
     assert unknown["eligibility_status"] == "check_eligibility"
-    assert unknown["score"] == 100
+    assert unknown["score"] is None
     assert conflict["eligibility_status"] == "excluded"
     assert conflict["score"] == 100
-    assert conflict["eligibility_quotes"][0]["quote"] == quote
-    assert conflict["eligibility_quotes"][0]["outcome"] == "conflict"
+    deciding = next(check for check in conflict["eligibility_quotes"] if check["outcome"] == "conflict")
+    assert deciding["quote"] == quote
     assert result["excluded_count"] == 1
     assert match(snapshot, profile, [story("python")], limit=1)["excluded_count"] == 1
 
@@ -103,68 +101,79 @@ def test_unclear_enrollment_mixed_location_and_unknown_applicant():
     rows = [
         tagged("mixed", "sponsorship", "not_offered", "No sponsorship.",
                us_flag="Mixed", location="Seattle; London"),
-        tagged("enrollment", "sponsorship", "offered", "Sponsorship available."),
-        tagged("clear", "sponsorship", "offered", "Sponsorship available."),
+        row("enrollment"),
+        row("clear"),
     ]
     snapshot = CachedFixture(rows, {
-        "enrollment": "Qualifications:\nMust be enrolled full time after the internship.",
-        "clear": "Welcome to our team.",
+        "enrollment": "Qualifications:\nYou must return to school after the internship. Visa sponsorship is available.",
+        "clear": "Visa sponsorship is available.",
     })
     result = match(snapshot, {"eligibility": {gate: True}}, [], family="swe")
     by_id = {item["posting_id"]: item for item in result["queue"]}
     assert by_id["clear"]["eligibility_status"] == "passes_selected_checks"
     assert by_id["enrollment"]["eligibility_status"] == "check_eligibility"
-    assert by_id["enrollment"]["eligibility_quotes"][-1]["gate"] == "enrollment"
+    assert any(check["gate"] == "enrollment" for check in by_id["enrollment"]["eligibility_quotes"])
     assert by_id["mixed"]["eligibility_status"] == "check_eligibility"
     assert result["excluded_count"] == 0
 
     result = match(snapshot, {"eligibility": {gate: None}}, [], family="swe")
-    assert all(item["eligibility_status"] == "check_eligibility" for item in result["queue"])
+    by_id = {item["posting_id"]: item for item in result["queue"]}
+    assert by_id["mixed"]["eligibility_status"] == "check_eligibility"
+    assert by_id["enrollment"]["eligibility_status"] == "check_eligibility"
 
 
 def test_enrollment_quote_is_reported_alongside_another_unknown_and_bounded():
-    rows = [
-        tagged("enrollment", "degree", ["bachelors"], "Bachelor's degree."),
-        tagged("overlong_gap", "degree", ["bachelors"], "Bachelor's degree."),
-    ]
-    phrase = f"Required to be currently enrolled {'A' * 112} full-time"
-    snapshot = CachedFixture(rows, {
-        "enrollment": phrase,
-        "overlong_gap": f"Must be enrolled {'A' * 5000} full-time",
-    })
+    phrase = f"Required to be currently enrolled full-time during the internship {'A' * 500}."
+    snapshot = CachedFixture([row("enrollment")], {"enrollment": phrase})
     profile = {"eligibility": {"degree": "bachelors", "needs_sponsorship": True}}
 
-    first, second = match(snapshot, profile, [], family="swe")["queue"]
-    assert first["posting_id"] == "enrollment"
-    assert first["eligibility_status"] == "check_eligibility"
-    assert [(quote["gate"], quote["outcome"]) for quote in first["eligibility_quotes"]] == [
-        ("needs_sponsorship", "unknown"), ("degree", "passes"), ("enrollment", "unknown"),
-    ]
-    quote = first["eligibility_quotes"][-1]["quote"]
-    assert len(quote) == MAX_EV_CHARS
-    assert phrase.startswith(quote)
-    assert [quote["gate"] for quote in second["eligibility_quotes"]] == ["needs_sponsorship", "degree"]
+    (item,) = match(snapshot, profile, [], family="swe")["queue"]
+    assert item["eligibility_status"] == "check_eligibility"
+    checks = {quote["gate"]: quote for quote in item["eligibility_quotes"]}
+    assert checks["needs_sponsorship"]["outcome"] == "unknown"
+    assert checks["degree"]["outcome"] == "not_stated"
+    assert checks["enrollment"]["outcome"] == "unknown"
+    assert phrase.startswith(checks["enrollment"]["quote"])
+    assert len(checks["enrollment"]["quote"]) <= 320
 
 
-@pytest.mark.parametrize("other_text", ["", "Welcome to our team."])
-def test_missing_description_marks_enrollment_unknown(other_text):
-    rows = [
-        tagged("missing", "degree", ["bachelors"], "Bachelor's degree."),
-        tagged("other", "degree", ["bachelors"], "Bachelor's degree."),
-    ]
-    texts = {"other": other_text} if other_text else {}
+def test_missing_description_marks_reading_coverage_unknown():
+    rows = [row("missing"), row("other")]
     profile = {"eligibility": {"degree": "bachelors"}}
-    result = match(CachedFixture(rows, texts), profile, [], family="swe")
+    result = match(CachedFixture(rows, {"other": "Welcome to our team."}), profile, [], family="swe")
     by_id = {item["posting_id"]: item for item in result["queue"]}
-    for posting_id in ("missing",) if other_text else ("missing", "other"):
-        item = by_id[posting_id]
-        assert item["eligibility_status"] == "check_eligibility"
-        assert item["eligibility_quotes"][-1] == {
-            "gate": "enrollment", "outcome": "unknown", "quote": None,
-            "reason": "No description is available to check for additional enrollment conditions.",
-        }
-    if other_text:
-        assert by_id["other"]["eligibility_status"] == "passes_selected_checks"
+    assert by_id["missing"]["eligibility_status"] == "check_eligibility"
+    assert by_id["missing"]["eligibility_quotes"][-1] == {
+        "gate": "description", "outcome": "unknown", "quote": None,
+        "reason": "No description is available to check for additional requirements.",
+    }
+    assert by_id["other"]["eligibility_status"] == "passes_selected_checks"
+
+
+def test_silence_does_not_block_selected_checks_except_needed_sponsorship():
+    snapshot = CachedFixture([row("silent")], {"silent": "Build and test tools alongside our engineering team."})
+    eligibility = {"citizenship": "us_citizen", "degree": "bachelors", "class_year": 2027,
+                   "needs_sponsorship": False, "languages": ["English"]}
+    (applicant,) = match(snapshot, {"eligibility": eligibility}, [], family="swe")["queue"]
+    assert applicant["eligibility_status"] == "passes_selected_checks"
+    assert {check["outcome"] for check in applicant["eligibility_quotes"]} == {"not_stated"}
+    assert {check["reason"] for check in applicant["eligibility_quotes"]} == {"No restriction stated in the posting."}
+
+    eligibility["needs_sponsorship"] = True
+    (applicant,) = match(snapshot, {"eligibility": eligibility}, [], family="swe")["queue"]
+    assert applicant["eligibility_status"] == "check_eligibility"
+    assert [check["gate"] for check in applicant["eligibility_quotes"] if check["outcome"] == "unknown"] == [
+        "needs_sponsorship",
+    ]
+
+
+def test_scoped_text_overrides_stale_feed_tag():
+    course = tagged("co-op", "class_years", [2027], "Graduating in 2027.")
+    snapshot = CachedFixture([course], {"co-op": "You must not be graduating in 2027."})
+    (item,) = match(snapshot, {"eligibility": {"class_year": 2028}}, [], family="swe")["queue"]
+    assert item["eligibility_status"] == "passes_selected_checks"
+    assert item["eligibility_quotes"][0]["outcome"] == "passes"
+    assert item["eligibility_quotes"][0]["quote"] == "You must not be graduating in 2027."
 
 
 @pytest.mark.parametrize("eligibility", [{"sponsorship": True}, {"class_years": 2027}, [], None])

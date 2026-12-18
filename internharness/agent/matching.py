@@ -4,12 +4,10 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from fractions import Fraction
-import re
 
-from ..tags import DEGREE_VALUES, MAX_EV_CHARS
 from .demand import FAMILIES, evidenced_skills, safe_url
-from .eligibility import CITIZENSHIP_VALUES, GATES, validate_eligibility
-from .restrictions import CITIZEN_OR_PR, evaluate_restrictions
+from .eligibility import GATES, validate_eligibility
+from .restrictions import evaluate_restrictions, extract_restrictions
 from .skill_graph import skill_coverage
 from .snapshot import parse_time
 
@@ -19,21 +17,15 @@ OUTCOME_ORDER = {
     "check_eligibility": 2,
     "excluded": 3,
 }
-# Year and degree tags do not cover these narrower enrollment conditions.
-ENROLLMENT_RULE = re.compile(
-    r"\b(?:must|required to|need to)\s{1,8}(?:be\s{1,8})?(?:currently\s{1,8})?"
-    r"(?:enrolled\b[^.\n]{0,120}\b(?:full[- ]time|part[- ]time|during|through|after|"
-    r"fall|summer|spring|winter)|"
-    r"(?:return(?:ing)?\s{1,8}to|remain(?:ing)?\s{1,8}(?:in|enrolled in))\s{1,8}(?:school|"
-    r"(?:a\s{1,8})?(?:college|university|degree program)))\b"
-    r"|\b(?:enrolled|returning to school)\b[^.\n]{0,120}\b(?:after|following)\s{1,8}"
-    r"(?:the\s{1,8})?(?:internship|program)\b",
-    re.I,
-)
-PR_ACCEPTED_QUOTE = re.compile(
-    r"\b(?:permanent\s+residen(?:t|ce)|green\s+card|u\.?s\.?\s+person|protected\s+individual)\b",
-    re.I,
-)
+NOT_STATED = "No restriction stated in the posting."
+TAG_GATES = {gate: {gate} for gate in GATES} | {"class_year": {"class_year", "grad_window"}}
+SOFT_FEED_TAG_VALUES = {"unknown", "offered", "not_required"}
+SELECTED_GATES = {
+    "citizenship": ("citizenship",), "needs_sponsorship": ("needs_sponsorship",),
+    "class_year": ("class_year", "graduation"), "degree": ("degree",), "major": ("major",),
+    "location": ("location", "relocate"), "language": ("languages",), "gpa": ("gpa",),
+    "clearance": ("clearance",),
+}
 
 
 def effective_date(row):
@@ -55,89 +47,63 @@ def demonstrated_skills(stories):
     }
 
 
-def _valid_value(gate, value):
-    if gate == "citizenship":
-        return value in CITIZENSHIP_VALUES
-    if gate == "needs_sponsorship":
-        return type(value) is bool
-    if gate == "class_year":
-        return type(value) is int and 1900 <= value <= 2200
-    return isinstance(value, str) and value in DEGREE_VALUES
-
-
-def _citizenship_outcome(applicant, required, quote, restrictions):
-    if required != "required":
-        return "passes", "Applicant information satisfies the quoted feed tag."
-    if applicant == "us_citizen":
-        return "passes", "Applicant information satisfies the quoted feed tag."
-    text_rules = [r["value"]["rule"] for r in restrictions if r["type"] == "citizenship"]
-    accepts_pr = (
-        "us_citizen_or_pr" in text_rules
-        or (isinstance(quote, str) and bool(PR_ACCEPTED_QUOTE.search(quote) or CITIZEN_OR_PR.search(quote)))
-    )
-    if applicant == "us_permanent_resident":
-        if accepts_pr:
-            return "passes", "Permanent resident satisfies the US citizen or permanent resident requirement."
-        if "us_citizen_only" in text_rules:
-            return "conflict", "Applicant information conflicts with the quoted requirement."
-        return "unknown", "Check whether permanent residents are accepted for this citizenship requirement."
-    return "conflict", "Applicant information conflicts with the quoted requirement."
-
-
-def _gate_conflicts(gate, applicant, required):
-    if gate == "citizenship":
-        return required == "required" and applicant == "non_us_citizen"
-    if gate == "needs_sponsorship":
-        return required == "not_offered" and applicant
-    return applicant not in required
-
-
-def _eligibility(row, eligibility, restrictions=()):
+def _feed_checks(row, eligibility, covered):
+    """Interpret cached tag evidence through the same clause rules as full descriptions."""
+    if row["tag_status"] == "pending":
+        return []
+    source = {**row, "title": "", "location": "", "us_flag": ""}
     evidence = []
-    mixed = row["us_flag"].casefold() == "mixed"
     for gate, field in GATES.items():
-        if gate not in eligibility:
-            continue
-        applicant = eligibility[gate]
+        gates = TAG_GATES[gate]
         tag = row["tags"].get(field)
-        quote = tag["ev"] if tag else None
-        if row["tag_status"] == "pending":
-            outcome, reason = "unknown", "Feed tags are pending."
-        elif not _valid_value(gate, applicant):
-            outcome, reason = "unknown", "Applicant information is missing or unclear."
-        elif mixed and gate in {"citizenship", "needs_sponsorship"}:
-            outcome, reason = "unknown", "Check which location the employer's rule applies to."
-        elif not tag or tag["v"] == "unknown":
-            outcome, reason = "unknown", "No explicit requirement available in the feed."
-        elif gate == "citizenship":
-            outcome, reason = _citizenship_outcome(applicant, tag["v"], quote, restrictions)
-        elif _gate_conflicts(gate, applicant, tag["v"]):
-            if (
-                gate == "class_year"
-                and isinstance(quote, str)
-                and re.search(rf"\bgraduat(?:ing|ion)\b[^.\n]{{0,20}}\b{applicant}\b", quote, re.I)
-            ):
-                outcome, reason = "passes", "Applicant graduation year is explicitly listed in the quoted requirement."
-            else:
-                outcome, reason = "conflict", "Applicant information conflicts with the quoted requirement."
-        else:
-            outcome, reason = "passes", "Applicant information satisfies the quoted feed tag."
-        evidence.append({"gate": gate, "outcome": outcome, "quote": quote, "reason": reason})
+        if not tag or not tag["ev"] or covered & gates:
+            continue
+        quote = tag["ev"]
+        restrictions = extract_restrictions(source, quote)
+        parsed = [
+            check for check in evaluate_restrictions(source, restrictions, eligibility)
+            if check["gate"] in gates
+        ]
+        if parsed:
+            if row["us_flag"].casefold() == "mixed" and gate in ("needs_sponsorship", "citizenship"):
+                parsed = [
+                    {**check, "outcome": "unknown", "reason": "Verify which location this restriction applies to."}
+                    for check in parsed if check["outcome"] != "not_stated"
+                ]
+            evidence.extend(parsed)
+        elif gate in eligibility and (
+            isinstance(tag["v"], list) or tag["v"] not in SOFT_FEED_TAG_VALUES
+        ):
+            evidence.append({
+                "gate": gate, "outcome": "unknown", "quote": quote,
+                "reason": "Verify the feed's eligibility quote against the employer's requirements.",
+            })
+    return evidence
 
-    # Merge text-extracted restriction checks (major, location, language, gpa, grad_window, enrollment, clearance, etc.)
-    extra = evaluate_restrictions(row, list(restrictions), eligibility)
-    by_gate_idx = {item["gate"]: idx for idx, item in enumerate(evidence)}
-    for item in extra:
-        gate = item["gate"]
-        if gate in by_gate_idx:
-            idx = by_gate_idx[gate]
-            # Upgrade an unknown feed-tag result if text restriction resolved it (conflict or passes).
-            if evidence[idx]["outcome"] == "unknown" and item["outcome"] in ("conflict", "passes"):
-                evidence[idx] = item
-        else:
-            evidence.append(item)
 
-    if mixed and evidence and not any(item["gate"] == "location" for item in evidence):
+def _eligibility(row, eligibility, restrictions, has_text):
+    evidence = evaluate_restrictions(row, restrictions, eligibility)
+    covered = {check["gate"] for check in evidence}
+    if not has_text:
+        evidence.extend(_feed_checks(row, eligibility, covered))
+        covered.update(check["gate"] for check in evidence)
+    for gate, fields in SELECTED_GATES.items():
+        if not any(field in eligibility for field in fields) or covered & TAG_GATES.get(gate, {gate}):
+            continue
+        outcome = "not_stated"
+        reason = NOT_STATED
+        if gate == "needs_sponsorship" and eligibility[gate] is True:
+            outcome = "unknown"
+            reason = "No sponsorship policy stated in the posting. Verify sponsorship with the employer."
+        evidence.append({"gate": gate, "outcome": outcome, "quote": None, "reason": reason})
+        covered.add(gate)
+
+    if not has_text and eligibility and not any(check["outcome"] == "conflict" for check in evidence):
+        evidence.append({
+            "gate": "description", "outcome": "unknown", "quote": None,
+            "reason": "No description is available to check for additional requirements.",
+        })
+    if row["us_flag"].casefold() == "mixed" and evidence and "location" not in covered:
         evidence.append({
             "gate": "location", "outcome": "unknown", "quote": row["location"] or None,
             "reason": "The posting lists more than one country.",
@@ -295,6 +261,7 @@ def rank_candidates(snapshot, profile, stories, family, days):
     requirements = index["requirements"]
     mentions_map = index.get("mentions", {})
     restrictions_map = index.get("restrictions", {})
+    available_text = set(index.get("restriction_text_available", ()))
     candidates = []
     for row in snapshot.feed()["postings"]:
         if row["role_family"] != FAMILIES[family]:
@@ -305,7 +272,7 @@ def rank_candidates(snapshot, profile, stories, family, days):
             continue
 
         posting_restrictions = restrictions_map.get(row["id"], ())
-        status, quotes = _eligibility(row, eligibility, posting_restrictions)
+        status, quotes = _eligibility(row, eligibility, posting_restrictions, row["id"] in available_text)
         evidence = requirements.get(row["id"], [])
         core = _coverage(evidence, demonstrated, "core")
         preferred = _coverage(evidence, demonstrated, "preferred")
@@ -332,32 +299,5 @@ def rank_candidates(snapshot, profile, stories, family, days):
             date.timestamp() if date is not None else float("-inf"),
         ))
 
-    _check_uncovered_enrollment(snapshot, candidates)
+
     return candidates
-
-
-def _check_uncovered_enrollment(snapshot, candidates):
-    selected = {
-        candidate.item["posting_id"]: candidate.item for candidate in candidates
-        if candidate.item["eligibility_status"] in ("passes_selected_checks", "check_eligibility")
-        and not any(q["gate"] == "enrollment" for q in candidate.item["eligibility_quotes"])
-    }
-    if not selected:
-        return
-    notes = dict.fromkeys(selected)
-    for posting_id, description in snapshot.descriptions(selected):
-        if not description.strip():
-            continue
-        match = ENROLLMENT_RULE.search(description)
-        if match:
-            notes[posting_id] = match.group(0)[:MAX_EV_CHARS].strip()
-        else:
-            del notes[posting_id]
-    for posting_id, quote in notes.items():
-        item = selected[posting_id]
-        item["eligibility_status"] = "check_eligibility"
-        item["eligibility_quotes"].append({
-            "gate": "enrollment", "outcome": "unknown", "quote": quote,
-            "reason": ("Check the additional enrollment condition with the employer." if quote else
-                       "No description is available to check for additional enrollment conditions."),
-        })

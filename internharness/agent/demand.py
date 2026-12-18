@@ -812,22 +812,17 @@ def _extract(posting: dict, description: dict) -> tuple[list[dict], list[dict]]:
     return selected, review
 
 
-def _description_state(description: object, posting_id: str) -> str:
-    if description is None:
-        return "missing"
+def _verified_description(description: object, posting_id: str) -> str | None:
     if not isinstance(description, dict) or description.get("id") != posting_id:
-        return "unreadable"
+        return None
     text = description.get("text")
     if not isinstance(text, str) or not text.strip() or len(text) > MAX_DESCRIPTION_CHARS:
-        return "unreadable"
+        return None
     try:
         digest = sha256(text.encode("utf-8")).hexdigest()
     except UnicodeEncodeError:
-        return "unreadable"
-    if digest != description.get("sha256"):
-        return "unreadable"
-    language = _language(text)
-    return {"english": "analyzed", "non_english": "non_english", "unknown": "unreadable"}[language]
+        return None
+    return text if digest == description.get("sha256") else None
 
 
 def build_index(feed: dict, descriptions: dict) -> dict:
@@ -849,6 +844,7 @@ def build_index(feed: dict, descriptions: dict) -> dict:
     review = {}
     mentions = {}
     restrictions = {}
+    restriction_text_available = []
     for posting in feed["postings"]:
         family = family_by_role.get(posting["role_family"])
         if family is None:
@@ -857,12 +853,17 @@ def build_index(feed: dict, descriptions: dict) -> dict:
         summary["active"] += 1
         posting_id = posting["id"]
         description = descriptions.get(posting_id)
-        state = _description_state(description, posting_id)
+        text = _verified_description(description, posting_id)
+        state = "missing" if description is None else "unreadable"
+        if text:
+            language = _language(text)
+            state = {"english": "analyzed", "non_english": "non_english", "unknown": "unreadable"}[language]
         summary[state] += 1
-        if isinstance(description, dict) and isinstance(description.get("text"), str) and state in {"analyzed", "non_english"}:
-            found_restrictions = extract_restrictions(posting, description["text"])
-            if found_restrictions:
-                restrictions[posting_id] = found_restrictions
+        if text:
+            restriction_text_available.append(posting_id)
+        found_restrictions = extract_restrictions(posting, text or "")
+        if found_restrictions:
+            restrictions[posting_id] = found_restrictions
         if state != "analyzed":
             continue
         employers[family][" ".join(posting["company"].split()).casefold()] += 1
@@ -912,4 +913,7 @@ def build_index(feed: dict, descriptions: dict) -> dict:
                 for skill in VOCABULARIES[family]
             ],
         )
-    return {"families": families, "requirements": requirements, "review": review, "mentions": mentions, "restrictions": restrictions}
+    return {
+        "families": families, "requirements": requirements, "review": review, "mentions": mentions,
+        "restrictions": restrictions, "restriction_text_available": restriction_text_available,
+    }
