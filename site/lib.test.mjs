@@ -30,6 +30,7 @@ import {
   readAndBumpLastVisit,
   safeHttpUrl,
   searchParamsToState,
+  selectHighlights,
   splitBoardPostings,
   summarizeBoards,
   updateEntryAppliedDate,
@@ -668,6 +669,42 @@ describe("board freshness", () => {
     const counts = countNewToday(postings, now);
     assert.equal(counts.total, 3);
     assert.deepEqual(counts.byFamily, new Map([["CS", 2], ["Data", 1]]));
+  });
+});
+
+describe("board highlights", () => {
+  const rows = preparePostings([
+    makeRow({ id: "other", role_family: "Other", ats_published_at: "2026-12-16" }),
+    makeRow({ id: "quant", role_family: "Quant", ats_published_at: "2026-12-16" }),
+    makeRow({ id: "software-abroad", us_flag: "Non-US", ats_published_at: "2026-12-16" }),
+    makeRow({ id: "data-us", role_family: "Data" }),
+    makeRow({ id: "ai-mixed", role_family: "AI/ML", us_flag: "Mixed" }),
+    makeRow({ id: "software-us", ats_published_at: "2026-12-14" }),
+  ]);
+  const ids = (items) => items.map(({ posting }) => posting.id);
+  const visible = (roles) => {
+    const filters = { ...cloneDefaultFilters(), roles };
+    const matches = filterPostings(rows, filters, { nowMs: NOW_MS });
+    return splitBoardPostings(matches, {}, "", {}, filters).visible;
+  };
+
+  it("defaults to technical families and keeps US matches ahead of newer foreign roles", () => {
+    assert.deepEqual(ids(selectHighlights(visible([]), [], 3)), ["ai-mixed", "data-us", "software-us"]);
+    assert.deepEqual(ids(selectHighlights(visible([]), [], 1)), ["ai-mixed"]);
+    assert.deepEqual(ids(selectHighlights(visible([]), [], 4)), [
+      "ai-mixed", "data-us", "software-us", "software-abroad",
+    ]);
+    assert.equal(visible([]).length, 6);
+  });
+
+  it("changes the match set and highlights as family selections are added or removed", () => {
+    assert.deepEqual(ids(visible(["CS"])), ["software-abroad", "software-us"]);
+    assert.deepEqual(ids(selectHighlights(visible(["CS"]), ["CS"], 3)), ["software-us", "software-abroad"]);
+    const roles = ["CS", "Other"];
+    assert.equal(visible(roles).length, 3);
+    assert.deepEqual(ids(selectHighlights(visible(roles), roles, 3)), ["other", "software-us", "software-abroad"]);
+    assert.deepEqual(ids(selectHighlights(visible(["Quant"]), ["Quant"], 3)), ["quant"]);
+    assert.equal(visible([]).length, 6);
   });
 });
 

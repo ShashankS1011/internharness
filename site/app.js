@@ -30,6 +30,7 @@ import {
   readAndBumpLastVisit,
   safeHttpUrl,
   searchParamsToState,
+  selectHighlights,
   splitBoardPostings,
   summarizeBoards,
   todayIsoDate,
@@ -39,7 +40,14 @@ import {
 const REPO = "arnoldokoye/internharness";
 const FEED_URL = "feed/v1.json";
 const phone = window.matchMedia("(max-width: 640px)");
-const familyLabels = { CS: "Software", "AI/ML": "AI / ML", "PM-tech": "Product" };
+const familyLabels = new Map([
+  ["CS", "Software"],
+  ["Data", "Data"],
+  ["AI/ML", "AI/ML"],
+  ["PM-tech", "Product"],
+  ["Quant", "Quant"],
+  ["Other", "Other"],
+]);
 
 function getSafeStorage() {
   try {
@@ -285,7 +293,9 @@ function updateFamilyCounts() {
   const { total, byFamily } = countNewToday(state.prepared);
   for (const chip of els.filterRoles.querySelectorAll("[data-family]")) {
     const family = chip.dataset.family;
-    chip.textContent = `${familyLabels[family] || family} · ${byFamily.get(family) || 0} today`;
+    const label = familyLabels.get(family) || family;
+    const count = byFamily.get(family);
+    chip.textContent = count ? `${label} · ${count.toLocaleString()} today` : label;
   }
   renderFeedMeta(total);
 }
@@ -350,22 +360,14 @@ function populateDynamicFilterOptions() {
   const opts = extractFilterOptions(state.prepared);
 
   // Merge URL-requested role values so shared links don't lose selections.
-  const allRoles = Array.from(new Set([...opts.roles, ...state.filters.roles])).sort((a, b) =>
-    a.localeCompare(b)
-  );
+  const allRoles = new Set([...familyLabels.keys(), ...opts.roles, ...state.filters.roles]);
   const roleFrag = document.createDocumentFragment();
   for (const role of allRoles) {
-    const label = document.createElement("label");
-    label.className = "role-pill";
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.name = "role";
-    input.value = role;
-    input.checked = state.filters.roles.includes(role);
-    const span = document.createElement("span");
-    span.dataset.family = role;
-    label.append(input, span);
-    roleFrag.append(label);
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "role-pill";
+    chip.dataset.family = role;
+    roleFrag.append(chip);
   }
   els.filterRoles.replaceChildren(roleFrag);
 
@@ -435,8 +437,8 @@ function syncControlsFromFilters() {
   els.filterSinceVisit.checked = state.filters.sinceLastVisit && !els.filterSinceVisit.disabled;
   els.filterOlder.checked = state.filters.includeOlder;
 
-  for (const input of els.filterRoles.querySelectorAll('input[type="checkbox"]')) {
-    input.checked = state.filters.roles.includes(input.value);
+  for (const chip of els.filterRoles.querySelectorAll("[data-family]")) {
+    chip.setAttribute("aria-pressed", String(state.filters.roles.includes(chip.dataset.family)));
   }
 
   const activeCount = countActiveFilters(state.filters);
@@ -447,8 +449,8 @@ function syncControlsFromFilters() {
 
 function readFiltersFromControls() {
   const checkedRoles = [];
-  for (const input of els.filterRoles.querySelectorAll('input[type="checkbox"]:checked')) {
-    checkedRoles.push(input.value);
+  for (const chip of els.filterRoles.querySelectorAll('[aria-pressed="true"]')) {
+    checkedRoles.push(chip.dataset.family);
   }
   state.filters = {
     q: els.filterQ.value.trim(),
@@ -506,7 +508,8 @@ function applyFiltersAndRender(resetPage = true) {
     renderBoardRows(0, Math.min(state.visibleCount, visible.length), true);
   } else {
     els.boardRows.replaceChildren();
-    els.postingList.replaceChildren(...visible.slice(0, phone.matches ? 1 : 3).map((item) => createFeedCard(item)));
+    const highlights = selectHighlights(visible, state.filters.roles, phone.matches ? 1 : 3);
+    els.postingList.replaceChildren(...highlights.map((item) => createFeedCard(item)));
   }
   renderExcluded();
   updateFeedStatusAndPagination();
@@ -536,7 +539,12 @@ function updateFeedStatusAndPagination() {
     els.emptyResetBtn.hidden = countActiveFilters(state.filters) === 0 && !(state.layout === "list" && state.boardStatus);
     els.pagination.hidden = true;
   } else {
-    els.emptyFeed.hidden = true;
+    const noHighlights = state.layout === "highlights" && !els.postingList.childElementCount;
+    els.emptyFeed.hidden = !noHighlights;
+    if (noHighlights) {
+      els.emptyFeedMsg.textContent = "No highlights match your filters. Open List to see matching postings.";
+      els.emptyResetBtn.hidden = countActiveFilters(state.filters) === 0;
+    }
     els.resultsStatus.textContent =
       matched === total
         ? `${matched.toLocaleString()} open postings`
@@ -1201,7 +1209,12 @@ function bindEvents() {
     onFilterChange();
   });
 
-  els.filterRoles.addEventListener("change", onFilterChange);
+  els.filterRoles.addEventListener("click", (event) => {
+    const chip = event.target.closest("[data-family]");
+    if (!chip) return;
+    chip.setAttribute("aria-pressed", String(chip.getAttribute("aria-pressed") !== "true"));
+    onFilterChange();
+  });
   els.filterTerm.addEventListener("change", onFilterChange);
   els.filterAts.addEventListener("change", onFilterChange);
   els.filterYear.addEventListener("change", onFilterChange);

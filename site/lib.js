@@ -555,6 +555,22 @@ export function splitBoardPostings(postings, tracker, status, profile, filters) 
   return { visible, excluded };
 }
 
+export function selectHighlights(visible, selectedFamilies, limit) {
+  const families = new Set(selectedFamilies.length ? selectedFamilies : ["CS", "Data", "AI/ML"]);
+  const us = [];
+  const fallback = [];
+  for (const item of visible) {
+    if (!families.has(item.posting.roleFamily)) continue;
+    if (item.posting.isUs) {
+      us.push(item);
+      if (us.length === limit) return us;
+    } else if (fallback.length < limit) {
+      fallback.push(item);
+    }
+  }
+  return us.concat(fallback.slice(0, limit - us.length));
+}
+
 export function hasActiveEligibilityFilters(filters) {
   return Boolean(
     filters.hideCitizenOnly ||
