@@ -35,7 +35,7 @@ I'm Arnold Okoye, a data sciences student at Penn State. I built InternHarness b
 
 ## Use it with your AI
 
-**What you need:** about 10 minutes, Python 3.11 or newer, and one AI coding tool: [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex CLI](https://github.com/openai/codex) or Gemini through [Antigravity](https://antigravity.google/). A $20 plan is enough.
+**What you need:** Python 3.11 or newer and one AI coding tool: [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex CLI](https://github.com/openai/codex) or Gemini through [Antigravity](https://antigravity.google/). A $20 plan is enough.
 
 **1. Install it**
 
