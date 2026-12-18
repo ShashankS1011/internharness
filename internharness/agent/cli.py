@@ -91,6 +91,7 @@ def _parser():
     match.add_argument("--family", choices=FAMILIES)
     match.add_argument("--days", type=int, default=30)
     match.add_argument("--limit", type=int, default=10)
+    match.add_argument("--offline", action="store_true", help="Skip on-demand Workday description fetches.")
     plan = commands.add_parser("plan", help="Save a project and practice plan and show confirmed STAR evidence.")
     plan.add_argument("--gap", help="Choose a canonical skill manually.")
     packet = commands.add_parser("packet", help="Build a local Markdown draft from confirmed claims.")
@@ -180,6 +181,8 @@ def _intake(store, args):
 
 
 def _private_command(root, args):
+    from .fetch_details import match_with_details
+    from .snapshot import active_snapshot
     from .store import Store, confirmed_stories
 
     store = Store(root)
@@ -199,8 +202,11 @@ def _private_command(root, args):
         }
         return review(store, snapshot, targets)
     if args.command == "match":
-        result = match(snapshot, store.read("profile"), confirmed_stories(store.read("stories")),
-                       family=args.family, days=args.days, limit=args.limit)
+        result = match_with_details(
+            snapshot, store.read("profile"), confirmed_stories(store.read("stories")),
+            family=args.family, days=args.days, limit=args.limit,
+            fetch_missing=not getattr(args, "offline", False), cache_root=root,
+        )
         return {
             "snapshot_sha": snapshot.sha, "as_of": snapshot.as_of, "stale": snapshot.stale,
             "score_basis": "Detected core groups in the target vocabulary. Null means insufficient text to score.",

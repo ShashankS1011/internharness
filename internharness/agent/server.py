@@ -16,6 +16,7 @@ from .demand import ALL_SKILLS, FAMILIES, VOCABULARIES, safe_url
 from .eligibility import CLEARANCE_VALUES
 from .errors import error_message
 from .exercises import exercise
+from .fetch_details import load_local_description, match_with_details
 from .matching import effective_date, match
 from .snapshot import CacheError, Snapshot, active_snapshot
 from .store import TRACKER_STATUSES, Store, confirmed_stories
@@ -225,7 +226,10 @@ def role_result(context, posting_id, include_text=False):
         raise ToolError("NOT_FOUND", "Posting is absent from the active snapshot.")
     index = snapshot.index()
     date, basis = effective_date(row)
-    posting_text = (snapshot.description(posting_id) or "") if include_text else ""
+    posting_text = (
+        (snapshot.description(posting_id) or load_local_description(context.root, posting_id) or "")
+        if include_text else ""
+    )
     requirements = index["requirements"].get(posting_id, [])
     review = index["review"].get(posting_id, [])
     bounded_requirements = [
@@ -238,7 +242,8 @@ def role_result(context, posting_id, include_text=False):
         "effective_date": date, "date_basis": basis, "tag_status": row["tag_status"],
         "tags": row["tags"], "requirements": bounded_requirements,
         "review": bounded_review,
-        "text_available": posting_id in index.get("restriction_text_available", ()),
+        "text_available": posting_id in index.get("restriction_text_available", ())
+        or bool(load_local_description(context.root, posting_id)),
         "references_truncated": (
             len(requirements) > ROLE_REQUIREMENTS_LIMIT or len(review) > ROLE_REVIEW_LIMIT
             or any(len(item["quote"]) > MAX_ROLE_QUOTE for item in requirements + review)
@@ -379,22 +384,34 @@ def _format_compact_match(queue, excluded_count):
     return "\n".join(lines)
 
 
-def match_result(context, family=None, days=30, limit=COMPACT_MATCH_LIMIT, detail=False):
+def match_result(context, family=None, days=30, limit=COMPACT_MATCH_LIMIT, detail=False, fetch_missing=True):
     snapshot = context.require_snapshot()
     store = Store(context.root)
-    data = match(
+    data = match_with_details(
         snapshot, store.read("profile"), confirmed_stories(store.read("stories")),
-        family=family, days=days, limit=limit,
+        family=family, days=days, limit=limit, fetch_missing=fetch_missing, cache_root=context.root,
     )
+    fetched = data["descriptions_fetched"]
+    missing = data["descriptions_missing"]
+    fetch_note = f" Descriptions: {fetched} fetched, {missing} missing." if (fetched or missing) else ""
     if detail:
         return data, (
-            f"{len(data['queue'])} postings returned. {data['excluded_count']} hard exclusions in the window. "
+            f"{len(data['queue'])} postings returned. {data['excluded_count']} hard exclusions in the window."
+            f"{fetch_note} "
             "Scores give half credit for related skills. Null means no core groups were detected. "
             f"Use ih_role for qualification quotes. {NOTICE}"
         )
     compact_queue = [_compact_match_entry(item) for item in data["queue"]]
-    compact_data = {"queue": compact_queue, "excluded_count": data["excluded_count"]}
-    return compact_data, _format_compact_match(compact_queue, data["excluded_count"])
+    compact_data = {
+        "queue": compact_queue,
+        "excluded_count": data["excluded_count"],
+        "descriptions_fetched": fetched,
+        "descriptions_missing": missing,
+    }
+    text = _format_compact_match(compact_queue, data["excluded_count"])
+    if fetch_note:
+        text = text.replace(NOTICE, f"{fetch_note.strip()} {NOTICE}", 1)
+    return compact_data, text
 
 
 def packet_result(context, posting_id, claim_ids):
@@ -498,8 +515,14 @@ PRIVATE_TOOLS = (
         optional({
             "family": FAMILY, "days": {"type": "integer", "minimum": 1},
             "limit": {"type": "integer", "minimum": 1}, "detail": BOOLEAN,
+            "fetch_missing": BOOLEAN,
         }),
-        obj({"queue": array({"anyOf": [COMPACT_MATCH_ENTRY, MATCH_ENTRY]}), "excluded_count": COUNT}),
+        obj({
+            "queue": array({"anyOf": [COMPACT_MATCH_ENTRY, MATCH_ENTRY]}),
+            "excluded_count": COUNT,
+            "descriptions_fetched": COUNT,
+            "descriptions_missing": COUNT,
+        }),
         match_result, snapshot_access="required",
     ),
     Registration(

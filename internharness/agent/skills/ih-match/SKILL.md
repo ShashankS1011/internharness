@@ -9,7 +9,7 @@ Shortlist roles and explain eligibility and core gaps, even with zero confirmed 
 
 ## Calls (fewest first)
 
-- `ih_match(family?, days?, limit?, detail?)`: call once (defaults: 30 days, top 3, compact). Output already includes company, title, URL, date/basis, eligibility status + reason quote, core coverage, and missing skills.
+- `ih_match(family?, days?, limit?, detail?, fetch_missing?)`: call once (defaults: 30 days, top 3, compact). Output already includes company, title, URL, date/basis, eligibility status + reason quote, core coverage, and missing skills.
 - `ih_role(posting_id, include_text?)`: open a role when asked for detailed qualification quotes. Set `include_text` to request a description excerpt. Use the employer's link for the full posting.
 - `ih_state_read(sections)` (`["stories"]`): only when `covered_core > 0` and stories were not read this turn.
 - `ih_tracker_append(event_id, posting_id, status, note?)`: only when asked to save (`status="saved"`, reuse `event_id` on retry).

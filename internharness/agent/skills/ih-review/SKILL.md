@@ -10,7 +10,7 @@ Summarize search progress and set next week's application, practice, and build t
 ## Calls (fewest first)
 
 - `ih_state_read(sections)` (`["tracker", "plan", "profile"]`): once.
-- `ih_match(family?, days?, limit?, detail?)`: once if `target_family` is set (omit optional args for defaults, or pass requested values).
+- `ih_match(family?, days?, limit?, detail?, fetch_missing?)`: once if `target_family` is set (omit optional args for defaults, or pass requested values).
 - `ih_plan_write(selected_gap?, project?, dsa_cadence?, weekly_targets?)`: once with `weekly_targets` (`application`, `practice`, `build`) after agreement.
 
 ## Flow
