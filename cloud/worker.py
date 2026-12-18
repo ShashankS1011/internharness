@@ -236,8 +236,12 @@ async def fetch_details(
                 outcome, description = parse_detail_response("workday", status, payload)
                 if outcome == "ok" and description:
                     enriched = dict(detail, outcome="ok", text=description, source="cxs")
-                    if item.get("provisional"):
-                        candidate = dict(enriched, **extract_workday_detail_fields(payload))
+                    extracted = extract_workday_detail_fields(payload)
+                    extra = extracted if item.get("provisional") else {
+                        k: v for k, v in extracted.items() if k in ("location", "country")
+                    }
+                    if extra:
+                        candidate = dict(enriched, **extra)
                         if valid_workday_details({pid: candidate}, board.key):
                             enriched = candidate
                     if valid_workday_details({pid: enriched}, board.key):
@@ -293,8 +297,11 @@ async def fetch_details(
                                 p_outcome, p_text, p_fields = parse_workday_job_page_jsonld_detail(p_status, page_resp.text)
                                 if p_outcome == "ok" and p_text:
                                     enriched = dict(detail, outcome="ok", text=p_text, source="jsonld")
-                                    if item.get("provisional") and p_fields:
-                                        candidate = dict(enriched, **p_fields)
+                                    extra = p_fields if item.get("provisional") else {
+                                        k: v for k, v in (p_fields or {}).items() if k in ("location", "country")
+                                    }
+                                    if extra:
+                                        candidate = dict(enriched, **extra)
                                         if valid_workday_details({pid: candidate}, board.key):
                                             enriched = candidate
                                     if valid_workday_details({pid: enriched}, board.key):

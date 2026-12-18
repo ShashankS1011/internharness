@@ -126,7 +126,7 @@ def test_cli_enrich_and_merge_emit_tags_without_publishing_cache(tmp_path, monke
 
     assert cache.exists()
     assert not (feed / "descriptions.jsonl.gz").exists()
-    assert list(sorted(p.name for p in feed.iterdir())) == ["new_today.json", "v1.json"]
+    assert list(sorted(p.name for p in feed.iterdir())) == ["new_today.json", "site_v1.json", "v1.json"]
 
     v1 = json.loads((feed / "v1.json").read_text())
     item, = v1["postings"]

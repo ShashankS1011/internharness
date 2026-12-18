@@ -5,6 +5,8 @@ from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .classifiers import geography, is_placeholder_location
+
 STALE_DAYS = 21
 
 _LISTING_HASH_FIELDS = (
@@ -221,6 +223,13 @@ def apply_poll(
                     row_copy["ats_published_at"] = detail_pub
                 elif incoming_pub is None and rec.get("seed_published_at"):
                     row_copy["ats_published_at"] = rec["seed_published_at"]
+                detail_loc = rec.get("detail_location")
+                if reopened:
+                    rec.pop("detail_location", None)
+                    rec.pop("detail_country", None)
+                elif detail_loc and is_placeholder_location(row_copy.get("location", "")):
+                    row_copy["location"] = detail_loc
+                    row_copy["us_flag"] = geography([detail_loc], rec.get("detail_country", ""))
                 rec.pop("title_source", None)
                 lhash = listing_hash(row_copy)
                 if reopened or lhash != rec.get("listing_hash"):

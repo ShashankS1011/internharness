@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .classifiers import geography, role, term_values
+from .classifiers import geography, is_placeholder_location, role, term_values
 from .poll import (
     CookieFreeTransport,
     Network,
@@ -620,10 +620,24 @@ def _cache_detail(
     description_source: str | None = None,
     detail_fields: dict | None = None,
 ) -> None:
-    if rec.get("title_source") == "sitemap" and detail_fields:
-        detail_start = _apply_provisional_detail_fields(rec, detail_fields)
-        if detail_start and not start_date:
-            start_date = detail_start
+    if detail_fields:
+        if rec.get("title_source") == "sitemap":
+            detail_start = _apply_provisional_detail_fields(rec, detail_fields)
+            if detail_start and not start_date:
+                start_date = detail_start
+        elif rec["posting"]["ats"] == "workday":
+            raw_loc = detail_fields.get("location")
+            raw_country = detail_fields.get("country")
+            country = raw_country.strip() if isinstance(raw_country, str) else ""
+            if isinstance(raw_loc, str) and not is_placeholder_location(raw_loc):
+                real_loc = raw_loc.strip()
+                rec["detail_location"] = real_loc
+                if country:
+                    rec["detail_country"] = country
+                if is_placeholder_location(rec["posting"].get("location", "")):
+                    rec["posting"]["location"] = real_loc
+                    rec["posting"]["us_flag"] = geography([real_loc], country)
+                    rec["listing_hash"] = listing_hash(rec["posting"])
     if start_date:
         rec["posting"]["ats_published_at"] = start_date
         rec["detail_published_at"] = start_date
@@ -656,13 +670,11 @@ def _ingest_workday_details(postings, boards, cache, details) -> int:
             continue
         if detail["outcome"] == "ok":
             source = detail.get("source") if isinstance(detail.get("source"), str) else "cxs"
-            detail_fields = None
-            if rec.get("title_source") == "sitemap":
-                detail_fields = {
-                    k: detail[k]
-                    for k in ("title", "location", "country", "start_date")
-                    if k in detail and detail[k] is not None
-                }
+            detail_fields = {
+                k: detail[k]
+                for k in ("title", "location", "country", "start_date")
+                if k in detail and detail[k] is not None
+            } or None
             _cache_detail(
                 rec,
                 cache,

@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
-from .classifiers import geography, is_internship, role, term_values
+from .classifiers import geography, is_internship, is_placeholder_location, role, term_values
 from .registry import Board, extract_workday_req_key
 from .workday_sitemap import (
     SITEMAP_MAX_BYTES,
@@ -390,7 +390,12 @@ def normalize(board: Board, row, *, observed_at: datetime | None = None):
         key = identifier(row.get("shortcode")) or key
         url = row.get("url") or (f"https://apply.workable.com/{board.token}/j/{key}/" if key else None)
     else:
-        locations = [row.get("locationsText")]
+        loc_text = row.get("locationsText")
+        extra_locs = [loc for loc in as_list(row.get("additionalLocations")) if isinstance(loc, str) and loc.strip()]
+        if extra_locs:
+            locations = ([loc_text] if isinstance(loc_text, str) and not is_placeholder_location(loc_text) else []) + extra_locs
+        else:
+            locations = [loc_text]
         published = row.get("postedDate") or parse_workday_posted_on(row.get("postedOn"), observed_at=observed_at)
         path = row.get("externalPath")
         if not isinstance(path, str) or not path.startswith("/job/"):

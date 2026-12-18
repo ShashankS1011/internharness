@@ -84,8 +84,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p data/site/feed data/state
-          cp site/feed/v1.json site/feed/new_today.json data/site/feed/
-          git -C data add -- state.json state/descriptions.jsonl.gz state/workday_backlog.json site/feed/v1.json site/feed/new_today.json
+          cp site/feed/v1.json site/feed/new_today.json site/feed/site_v1.json data/site/feed/
+          git -C data add -- state.json state/descriptions.jsonl.gz state/workday_backlog.json site/feed/v1.json site/feed/new_today.json site/feed/site_v1.json
           if ! git -C data diff --cached --quiet; then
             git -C data -c user.name='github-actions[bot]' \
               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
@@ -110,8 +110,8 @@ jobs:
                 python -m internharness enrich --state data/state.json --cache data/state/descriptions.jsonl.gz \
                   --feed-dir site/feed --max-requests 600 --workday-boards shards/advanced-workday.json \
                   --workday-details shards/workday-details.json --workday-backlog data/state/workday_backlog.json
-                cp site/feed/v1.json site/feed/new_today.json data/site/feed/
-                git -C data add -- state.json state/descriptions.jsonl.gz state/workday_backlog.json site/feed/v1.json site/feed/new_today.json
+                cp site/feed/v1.json site/feed/new_today.json site/feed/site_v1.json data/site/feed/
+                git -C data add -- state.json state/descriptions.jsonl.gz state/workday_backlog.json site/feed/v1.json site/feed/new_today.json site/feed/site_v1.json
                 if git -C data diff --cached --quiet; then
                   break
                 fi

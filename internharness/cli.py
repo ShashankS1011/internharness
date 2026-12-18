@@ -17,6 +17,7 @@ from .feed import build_feeds
 from .history import build_seed_history, load_seed_history
 from .poll import poll_boards
 from .registry import ATS, load_registry, select_boards
+from .site_feed import build_site_feed
 from .state import apply_poll, extract_active_posting_ids, extract_deep_cursors, extract_open_boards, load_state
 from .workday_details import MAX_DETAILS_PER_SHARD, build_poll_metrics, valid_workday_details
 
@@ -214,6 +215,7 @@ def run_merge(args) -> None:
     main_feed, today_feed = build_feeds(state, results, generated_at=now())
     write_json(args.feed_dir / "v1.json", main_feed)
     write_json(args.feed_dir / "new_today.json", today_feed)
+    write_json(args.feed_dir / "site_v1.json", build_site_feed(main_feed, state))
     if args.workday_boards is not None:
         workday_boards = sorted(board for board in advanced_boards if board.startswith("workday:"))
         write_json(args.workday_boards, workday_boards)
@@ -312,6 +314,7 @@ def run_enrich(args) -> None:
         )
         write_json(args.feed_dir / "v1.json", main_feed)
         write_json(args.feed_dir / "new_today.json", today_feed)
+        write_json(args.feed_dir / "site_v1.json", build_site_feed(main_feed, new_state))
     print(
         f"enrich: {summary['requests']} requests, {summary['fetched']} fetched, "
         f"{summary['tagged'] + summary['tagged_from_cache']} tagged "
