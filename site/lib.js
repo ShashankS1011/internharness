@@ -8,6 +8,10 @@ export const FRESHNESS_DEFAULT_DAYS = 30;
 export const FRESHNESS_OLDER_DAYS = 90;
 export const TRACKER_STORAGE_KEY = "internharness:tracker:v1";
 export const LAST_VISIT_STORAGE_KEY = "internharness:last_visit:v1";
+export const PROFILE_STORAGE_KEY = "internharness:profile:v1";
+
+const EASTERN_DATE = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", dateStyle: "short" });
+const NO_SPONSORSHIP = "No visa sponsorship";
 
 export const DEFAULT_FILTERS = Object.freeze({
   q: "",
@@ -184,7 +188,7 @@ export function extractTagChips(row) {
   if (spon && typeof spon === "object" && spon.v && spon.v !== "unknown") {
     chips.push({
       key: "sponsorship",
-      label: spon.v === "not_offered" ? "No sponsorship" : "Sponsorship offered",
+      label: spon.v === "not_offered" ? NO_SPONSORSHIP : "Sponsorship offered",
       valueText: String(spon.v),
       src: spon.src || "unknown",
       ev: typeof spon.ev === "string" ? spon.ev : "",
@@ -350,6 +354,29 @@ export function getFreshnessChip(rowOrPrepared, nowMs = Date.now()) {
   return null;
 }
 
+export function isNewToday(posting, nowMs = Date.now()) {
+  const today = EASTERN_DATE.format(nowMs);
+  const seenToday = (ms) => Number.isFinite(ms) && ms <= nowMs && EASTERN_DATE.format(ms) === today;
+  const published = posting.raw.ats_published_at;
+  // A board's date-only value is a calendar date without a time zone.
+  const publishedToday = /^\d{4}-\d{2}-\d{2}$/.test(published)
+    ? Number.isFinite(posting.publishedMs) &&
+      EASTERN_DATE.format(posting.publishedMs + 12 * MS_PER_HOUR) === today
+    : seenToday(posting.publishedMs);
+  return publishedToday || (posting.firstSeenExact && seenToday(posting.firstSeenMs));
+}
+
+export function countNewToday(postings, nowMs = Date.now()) {
+  const byFamily = new Map();
+  let total = 0;
+  for (const posting of postings) {
+    if (!isNewToday(posting, nowMs)) continue;
+    total++;
+    byFamily.set(posting.roleFamily, (byFamily.get(posting.roleFamily) || 0) + 1);
+  }
+  return { total, byFamily };
+}
+
 export function preparePosting(row) {
   const tags = row && typeof row.tags === "object" && row.tags ? row.tags : {};
   const isPending = row.tag_status === "pending";
@@ -459,7 +486,7 @@ export function extractFilterOptions(preparedPostings) {
   };
 }
 
-export function getUnverifiedReasons(prepared, filters) {
+export function getUnverifiedReasons(prepared, filters, profile = {}) {
   const reasons = [];
   if (filters.hideCitizenOnly && prepared.citUnverified) {
     reasons.push("citizenship");
@@ -467,13 +494,65 @@ export function getUnverifiedReasons(prepared, filters) {
   if (filters.hideNoSponsorship && prepared.sponUnverified) {
     reasons.push("sponsorship");
   }
-  if (filters.classYear && prepared.classYears === null) {
+  if ((filters.classYear || profile.gradYear) && prepared.classYears === null) {
     reasons.push("class year");
   }
   if (filters.degree && prepared.degrees === null) {
     reasons.push("degree");
   }
+  if (profile.major) reasons.push("major");
   return reasons;
+}
+
+function classYearConflict(posting, year) {
+  return Number.isFinite(year) && posting.classYears !== null && !posting.classYears.includes(year);
+}
+
+export function getPostingEligibility(posting, profile, filters = DEFAULT_FILTERS) {
+  const { visa, gradYear } = profile;
+  const tags = posting.raw.tags || {};
+  const studentVisa = visa === "sponsorship" || visa === "opt-cpt";
+  const answer = (tone, label, tag) => ({
+    tone, label, quote: typeof tag?.ev === "string" ? tag.ev : "",
+  });
+
+  if ((visa === "sponsorship" || filters.hideNoSponsorship) && posting.noSponsorship) {
+    return answer("excluded", NO_SPONSORSHIP, tags.sponsorship);
+  }
+  if ((studentVisa || filters.hideCitizenOnly) && posting.citRequired) {
+    return answer("excluded", "US citizen required", tags.citizenship);
+  }
+  if (classYearConflict(posting, Number(gradYear || NaN)) || classYearConflict(posting, Number(filters.classYear || NaN))) {
+    return answer("excluded", "Graduation year outside range", tags.class_years);
+  }
+  if (filters.degree && posting.degrees !== null && !posting.degrees.includes(filters.degree)) {
+    return answer("excluded", "Degree requirement differs", tags.degree);
+  }
+  if (posting.citRequired) {
+    return answer("warn", "US citizen required", tags.citizenship);
+  }
+  if (posting.sponUnverified) {
+    const label = posting.isPending ? "Visa eligibility unverified" : "Posting does not mention visa";
+    return answer("warn", label);
+  }
+  if (posting.noSponsorship && visa !== "citizen-permanent") {
+    return answer("warn", NO_SPONSORSHIP, tags.sponsorship);
+  }
+  if (visa === "opt-cpt") {
+    return answer("warn", "Check OPT/CPT eligibility", tags.sponsorship);
+  }
+  return answer("ok", "You can apply", tags.sponsorship);
+}
+
+export function splitBoardPostings(postings, tracker, status, profile, filters) {
+  const visible = [];
+  const excluded = [];
+  for (const posting of postings) {
+    if (status && tracker[posting.id]?.status !== status) continue;
+    const eligibility = getPostingEligibility(posting, profile, filters);
+    (eligibility.tone === "excluded" ? excluded : visible).push({ posting, eligibility });
+  }
+  return { visible, excluded };
 }
 
 export function hasActiveEligibilityFilters(filters) {
@@ -508,7 +587,6 @@ export function filterPostings(preparedPostings, filters, options = {}) {
   const hideNoSponsorship = Boolean(filters.hideNoSponsorship);
 
   const classYearNum = filters.classYear ? Number(filters.classYear) : NaN;
-  const checkClassYear = Number.isFinite(classYearNum);
 
   const degree = filters.degree ? String(filters.degree).trim().toLowerCase() : "";
 
@@ -536,9 +614,7 @@ export function filterPostings(preparedPostings, filters, options = {}) {
     if (hideCitizenOnly && p.citRequired) continue;
     if (hideNoSponsorship && p.noSponsorship) continue;
 
-    if (checkClassYear && p.classYears !== null && !p.classYears.includes(classYearNum)) {
-      continue;
-    }
+    if (classYearConflict(p, classYearNum)) continue;
     if (degree && p.degrees !== null && !p.degrees.includes(degree)) {
       continue;
     }

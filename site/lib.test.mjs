@@ -5,6 +5,7 @@ import {
   buildReportIssueUrl,
   cloneDefaultFilters,
   createTrackerStore,
+  countNewToday,
   escapeCsvCell,
   exportMyListCsv,
   exportTrackerJson,
@@ -18,8 +19,10 @@ import {
   getFreshnessChip,
   getHiddenIds,
   getMyListItems,
+  getPostingEligibility,
   getTrackerCounts,
   getUnverifiedReasons,
+  isNewToday,
   markPostingStatus,
   mergeTrackerEntries,
   parseTrackerImportJson,
@@ -27,6 +30,7 @@ import {
   readAndBumpLastVisit,
   safeHttpUrl,
   searchParamsToState,
+  splitBoardPostings,
   summarizeBoards,
   updateEntryAppliedDate,
 } from "./lib.js";
@@ -634,5 +638,79 @@ describe("time-ago, dates, URLs, chips, boards, and report links", () => {
       { ats: "ashby", ok: 45, total: 47 },
       { ats: "greenhouse", ok: 10, total: 10 },
     ]);
+  });
+});
+
+
+describe("board freshness", () => {
+  const now = Date.parse("2026-12-17T03:00:00Z"); // Still December 16 Eastern.
+  const prepared = (row) => preparePostings([makeRow(row)])[0];
+
+  it("reads Eastern calendar dates and literal board dates", () => {
+    assert.equal(isNewToday(prepared({ ats_published_at: "2026-12-16" }), now), true);
+    assert.equal(isNewToday(prepared({ ats_published_at: null, first_seen_at: "2026-12-16T04:59:59Z" }), now), false);
+    assert.equal(isNewToday(prepared({ ats_published_at: null, first_seen_at: "2026-12-17T02:59:59Z" }), now), true);
+  });
+
+  it("ignores backfilled, missing, invalid, and future timestamps", () => {
+    for (const published of [null, "unknown", "2026-12-17T04:00:00Z"]) {
+      assert.equal(isNewToday(prepared({ ats_published_at: published, first_seen_exact: false }), now), false);
+    }
+  });
+
+  it("counts each new posting once in the total and its family", () => {
+    const postings = preparePostings([
+      makeRow({ id: "a", ats_published_at: "2026-12-16" }),
+      makeRow({ id: "b", role_family: "Data", ats_published_at: "2026-12-16" }),
+      makeRow({ id: "c", role_family: "Data", first_seen_exact: false }),
+      makeRow({ id: "d", ats_published_at: "2026-12-16" }),
+    ]);
+    const counts = countNewToday(postings, now);
+    assert.equal(counts.total, 3);
+    assert.deepEqual(counts.byFamily, new Map([["CS", 2], ["Data", 1]]));
+  });
+});
+
+describe("board eligibility and status", () => {
+  const sponsorship = { v: "not_offered", src: "rules", ev: "We cannot provide visa sponsorship." };
+  const citizenship = { v: "required", src: "rules", ev: "US citizenship is required." };
+  const classYears = { v: [2028], src: "rules", ev: "Candidates must graduate in 2028." };
+  const rows = preparePostings([
+    makeRow({ id: "no-sponsor", tag_status: "done", tags: { sponsorship } }),
+    makeRow({ id: "citizen", tag_status: "done", tags: { citizenship } }),
+    makeRow({ id: "grad", tag_status: "done", tags: { class_years: classYears } }),
+    makeRow({ id: "unverified" }),
+  ]);
+  const find = (id) => rows.find((row) => row.id === id);
+
+  it("collapses confirmed conflicts and retains their exact quotes", () => {
+    const board = splitBoardPostings(rows, {}, "", { visa: "sponsorship", gradYear: "2027" });
+    assert.deepEqual(board.visible.map(({ posting }) => posting.id), ["unverified"]);
+    assert.deepEqual(board.excluded.map(({ posting, eligibility }) => [posting.id, eligibility.quote]), [
+      ["citizen", citizenship.ev], ["grad", classYears.ev], ["no-sponsor", sponsorship.ev],
+    ]);
+    assert.equal(board.excluded[2].eligibility.label, "No visa sponsorship");
+    assert.equal(extractTagChips(find("no-sponsor").raw)[0].label, "No visa sponsorship");
+  });
+
+  it("keeps uncertain visa and major requirements visible", () => {
+    const noSponsor = find("no-sponsor");
+    assert.equal(getPostingEligibility(noSponsor, { visa: "opt-cpt" }).tone, "warn");
+    assert.equal(getPostingEligibility(noSponsor, { visa: "citizen-permanent" }).tone, "ok");
+    assert.equal(getPostingEligibility(find("unverified"), {}).label, "Visa eligibility unverified");
+    assert.equal(getPostingEligibility(find("grad"), {}).label, "Posting does not mention visa");
+    assert.deepEqual(getUnverifiedReasons(find("unverified"), {}, { major: "Engineering" }), ["major"]);
+    assert.equal(getPostingEligibility(find("grad"), { gradYear: "" }).tone, "warn");
+  });
+
+  it("filters by tracker status before grouping eligible and excluded matches", () => {
+    const tracker = { "no-sponsor": { status: "saved" }, unverified: { status: "applied" } };
+    const profile = { visa: "sponsorship" };
+    const saved = splitBoardPostings(rows, tracker, "saved", profile);
+    assert.equal(saved.visible.length, 0);
+    assert.deepEqual(saved.excluded.map(({ posting }) => posting.id), ["no-sponsor"]);
+    const applied = splitBoardPostings(rows, tracker, "applied", profile);
+    assert.equal(applied.excluded.length, 0);
+    assert.deepEqual(applied.visible.map(({ posting }) => posting.id), ["unverified"]);
   });
 });
