@@ -137,14 +137,18 @@ def test_download_keeps_valid_details_from_other_boards_and_drops_legacy_gone(tm
     assert downloaded == [bad, good]
 
 
-@pytest.mark.parametrize("second_count", [20, 21])
-def test_download_enforces_shard_detail_count_without_losing_listings(tmp_path, monkeypatch, second_count):
+@pytest.mark.parametrize("over_limit", [False, True])
+def test_download_enforces_shard_detail_count_without_losing_listings(tmp_path, monkeypatch, over_limit):
+    from internharness.workday_details import MAX_DETAILS_PER_SHARD
+
+    half = MAX_DETAILS_PER_SHARD // 2
+    second_count = MAX_DETAILS_PER_SHARD - half + (1 if over_limit else 0)
     rows = [
         _workday_result(board, {f"{board}:R{i}": DETAIL for i in range(count)})
-        for board, count in (("workday:acme", 20), ("workday:other", second_count))
+        for board, count in (("workday:acme", half), ("workday:other", second_count))
     ]
     downloaded = _download_results(tmp_path, monkeypatch, rows)
-    if second_count == 20:
+    if not over_limit:
         assert downloaded == rows
     else:
         for row in rows:
