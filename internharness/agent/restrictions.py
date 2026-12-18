@@ -398,6 +398,8 @@ SPONSORSHIP_DENIAL = re.compile(
     r"|\b(?:must|requires?|required|need(?:s)?\s+to|eligibility)\b[^.\n]{0,165}"
     r"\bwithout\s+(?:requiring\s+)?(?:[\w-]+\s+){0,10}sponsorship"
     r"|\bmust\s+not\s+require\s+(?:[\w-]+\s+){0,5}sponsorship"
+    r"|\bineligible\s+for\s+(?:[\w-]+\s+){0,3}sponsorship"
+    r"|\b(?:and|or)\s+not\s+(?:to\s+)?(?:require|need)\s+(?:[\w-]+\s+){0,5}sponsorship"
     r"|\brequire\s+(?:[\w-]+\s+){0,7}sponsorship[^.\n]{0,70}\bnot\s+eligible"
     r"|\b(?:no|without)\s+(?:visa\s+|immigration\s+)?sponsorship\b)", re.I,
 )
@@ -567,6 +569,22 @@ class Clause:
         return "affirmative"
 
 
+HEADING_SMALL_WORDS = frozenset({"a", "an", "and", "at", "for", "in", "of", "on", "the", "to", "with", "&", "/", "-"})
+RESTRICTION_WORDS = re.compile(
+    r"\b(?:gpa|citizen|sponsor|clearance|resident|residency|located|relocat|graduat|major|degree|students?|"
+    r"undergrad|bachelor|master|ph\.?d|rising|sophomore|junior|senior|freshm[ae]n|authori[sz]ed|visa|language|"
+    r"fluen|years?|onsite|on-site|remote|hybrid|only|must|required?)", re.I,
+)
+
+
+def _neutral_heading(line):
+    """A short title-case line that names a new topic ends the previous section."""
+    words = line.rstrip(":").split()
+    if not 3 <= len(words) <= 7 or re.search(r"[.!?;,]$", line) or RESTRICTION_WORDS.search(line):
+        return False
+    return all(word[0].isupper() or word.casefold() in HEADING_SMALL_WORDS for word in words)
+
+
 def _scoped_clauses(text):
     section = ""
     for raw in _line_spans(text):
@@ -589,8 +607,10 @@ def _scoped_clauses(text):
                     continue
             else:
                 section = kind
-        if SECTION_RESET.search(line):
+        if SECTION_RESET.search(line) or not heading and _neutral_heading(line):
             section = ""
+            if _neutral_heading(line):
+                continue
         parts = [line] if re.search(r";\s*or\b", line, re.I) else CLAUSE_BOUNDARY.split(line)
         joined = []
         for part in parts:
@@ -1115,8 +1135,6 @@ def extract_restrictions(posting: dict, description_text: str | None) -> list[di
             countries = location["value"].get("countries", [])
             open_remote = any(item["value"]["kind"] == "open_remote" and
                               item["authority"] == "affirmative" for item in location_rules)
-            if not text.strip() and countries != ["US"]:
-                location["authority"] = "conditional"
             if not open_remote:
                 result.append(location)
             elif countries and countries != ["US"]:

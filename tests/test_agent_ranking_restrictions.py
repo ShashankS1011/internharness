@@ -579,3 +579,34 @@ def test_eligibility_requires_verified_current_state_for_residency(state, outcom
     profile = {"location": {"country": "US", "state": state}, "relocate": "us"}
     checks = scoped_checks("Applicants must already reside in Oregon.", profile)
     assert next(c["outcome"] for c in checks if c["gate"] == "location") == outcome
+
+
+@pytest.mark.parametrize("location", ["Shanghai, China", "Office - London", "Krakow, Poland"])
+def test_foreign_location_field_without_description_still_conflicts(location):
+    profile = {"location": {"country": "US", "state": "IL"}, "relocate": "us"}
+    checks = scoped_checks("", profile, location=location)
+    assert any(c["gate"] == "location" and c["outcome"] == "conflict" for c in checks)
+
+
+@pytest.mark.parametrize("text", [
+    "This position is ineligible for visa sponsorship.",
+    "You must be authorized to work in the United States and not require sponsorship now or in the future.",
+    "Candidates must be eligible to work in the US or not need employer sponsorship at any time.",
+])
+def test_plain_sponsorship_denials_conflict_for_students_who_need_it(text):
+    checks = scoped_checks(text, {"needs_sponsorship": True})
+    assert next(c["outcome"] for c in checks if c["gate"] == "needs_sponsorship") == "conflict"
+
+
+@pytest.mark.parametrize("heading", ["What You Could Be Working On", "Targeted Field of Study", "Who We Are Looking For:"])
+def test_neutral_heading_ends_a_preferred_section(heading):
+    text = ("Nice To Have\n\nExperience with LLM evaluation.\n\n" + heading +
+            "\n\nCurrently pursuing a Master's degree or PhD in Computer Science.")
+    checks = scoped_checks(text, {"degree": "bachelors"})
+    assert any(c["gate"] == "degree" and c["outcome"] == "conflict" for c in checks)
+
+
+def test_restriction_line_in_preferred_section_is_not_a_heading():
+    text = "Nice To Have\n\nGraduate Students Only\n\nGPA of 3.8 or higher."
+    checks = scoped_checks(text, {"degree": "bachelors", "gpa": 3.5})
+    assert not any(c["outcome"] == "conflict" for c in checks)
