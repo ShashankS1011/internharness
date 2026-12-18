@@ -46,3 +46,4 @@ history.csv
 *.csv
 !boards.csv
 !internharness/boards.csv
+!internharness/agent/data/

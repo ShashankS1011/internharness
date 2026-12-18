@@ -610,3 +610,56 @@ def test_restriction_line_in_preferred_section_is_not_a_heading():
     text = "Nice To Have\n\nGraduate Students Only\n\nGPA of 3.8 or higher."
     checks = scoped_checks(text, {"degree": "bachelors", "gpa": 3.5})
     assert not any(c["outcome"] == "conflict" for c in checks)
+
+
+@pytest.mark.parametrize(("location", "country", "state"), [
+    ("WI-Milwaukee", "US", "WI"), ("TX-Austin", "US", "TX"), ("CA-San Jose", "US", "CA"),
+    ("CA-Toronto", "CA", None), ("Buenos Aires (Butty)", "AR", None), ("Hyderabad", "IN", None),
+])
+def test_field_location_reads_state_prefixes_and_world_cities(location, country, state):
+    profile = {"location": {"country": "US", "state": "TX"}, "relocate": "state"}
+    checks = scoped_checks("", profile, location=location)
+    expected = "passes" if state == "TX" else "conflict"
+    assert any(c["gate"] == "location" and c["outcome"] == expected for c in checks)
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Unable to provide sponsorship for this position (CPT, H1B, OPT, etc.).", "conflict"),
+    ("This position is not eligible for student visa sponsorship, including F-1 OPT or CPT.", "conflict"),
+    ("The company cannot sponsor new H-1B visa applications, but will sponsor J-1 interns.", "unknown"),
+])
+def test_denials_listing_several_visa_classes_are_blanket(text, expected):
+    checks = scoped_checks(text, {"needs_sponsorship": True})
+    assert expected in {c["outcome"] for c in checks if c["gate"] == "needs_sponsorship"}
+    if expected == "unknown":
+        assert "conflict" not in {c["outcome"] for c in checks if c["gate"] == "needs_sponsorship"}
+
+
+@pytest.mark.parametrize(("text", "graduation", "expected"), [
+    ("Must be currently enrolled in and returning to an accredited degree program in the Fall.", "2027-05", "conflict"),
+    ("Must be currently enrolled in and returning to an accredited degree program in the Fall.", "2028-05", "passes"),
+    ("You must be returning to school in the fall of 2027.", "2027-12", "passes"),
+    ("You must be returning to school in the fall of 2027.", "2027-06", "conflict"),
+])
+def test_fall_return_requirement_uses_posting_year(text, graduation, expected):
+    row = {"title": "Engineering Intern", "location": "", "us_flag": "", "ats_published_at": "2026-12-10"}
+    checks = evaluate_restrictions(row, extract_restrictions(row, text), {"graduation": graduation})
+    assert next(c["outcome"] for c in checks if c["gate"] == "enrollment") == expected
+
+
+@pytest.mark.parametrize("text", [
+    "Are enrolled in or have recently completed a four-year Computer Science degree program",
+    "Currently enrolled in an accredited Computer Science degree program.",
+])
+def test_major_named_before_degree_is_a_requirement(text):
+    checks = scoped_checks(text, {"major": "Economics", "degree": "bachelors"})
+    assert any(c["gate"] == "major" and c["outcome"] == "conflict" for c in checks)
+
+
+@pytest.mark.parametrize("text", [
+    "Must be currently enrolled in a bachelor's program or higher.",
+    "Pursuing a Bachelor's degree or above.",
+])
+def test_degree_or_higher_accepts_advanced_students(text):
+    checks = scoped_checks(text, {"degree": "masters"})
+    assert next(c["outcome"] for c in checks if c["gate"] == "degree") == "passes"

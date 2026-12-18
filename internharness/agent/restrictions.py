@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import re
-
+import unicodedata
 from dataclasses import dataclass
+from pathlib import Path
 
 from ..tags import DEGREE_ORDER
 from .demand import BULLET, _heading, _line_spans
@@ -646,11 +648,22 @@ def _degree_levels(text, *, contextual=True):
         previous = match
     if levels == {"masters"} and re.search(r"\b(?:at\s+least|minimum\s+of\s+(?:an?\s+)?)\b", text, re.I):
         levels.add("phd")
+    # "a bachelor's program or higher" accepts every level from the lowest named one.
+    if levels and re.search(r"\b(?:or|and)\s+(?:higher|above|greater|more\s+advanced)\b", text, re.I):
+        lowest = min(DEGREE_ORDER.index(level) for level in levels)
+        levels.update(DEGREE_ORDER[lowest:])
     if contextual and previous and levels == {"phd", "masters"} and re.search(
         r"graduate[- ]level\s+(?:curriculum|program)\s+leading\s+to\s+(?:an?\s+)?ph", text, re.I
     ):
         levels.discard("masters")
     return [level for level in DEGREE_ORDER if level in levels]
+
+
+PRENOMINAL_MAJOR = re.compile(
+    r"\b(?:enrolled\s+in|completed|completing|pursuing|working\s+toward)\b[^.\n]{0,40}?"
+    r"\b(?:an?\s+)?(?:(?:four|4)[- ]year\s+|accredited\s+|undergraduate\s+)*"
+    r"(?P<subject>(?:[A-Z][\w&/-]*\s+){1,4}?)(?:degree|major)\b"
+)
 
 
 def _academic_subject(clause):
@@ -661,6 +674,9 @@ def _academic_subject(clause):
         cue = next((m for m in re.finditer(r"\b(?:degrees?|deg\.?)\s+(?!in\s+)", text, re.I)
                     if MAJOR_PATTERN.match(text, m.end()) and DEGREE_PATTERN.search(text[:m.start()])), None)
         if cue is None:
+            named = PRENOMINAL_MAJOR.search(text)
+            if named and MAJOR_PATTERN.search(named["subject"]):
+                return named["subject"].strip()
             return None
     subject = MAJOR_TAIL.split(text[cue.end():], maxsplit=1)[0]
     # A hard exclusion must include a positively stated academic requirement.
@@ -795,7 +811,28 @@ def _term_window(posting, text):
     return None
 
 
-def _extract_dates(clause, term):
+FALL_RETURN = re.compile(
+    r"\breturn(?:ing)?\s+to\b[^.\n]{0,90}?\b(?:in|for|by)\s+(?:the\s+)?fall"
+    r"(?:\s+(?:semester|term|quarter))?(?:\s+(?:of\s+)?(?P<year>20\d\d))?\b", re.I,
+)
+
+
+def _fall_year(match, term, posting):
+    """The fall term a student must return for, from the text, the internship dates or the posting date."""
+    if match["year"]:
+        return int(match["year"])
+    if term:
+        end_year, end_month = (term[1] - 1) // 12, (term[1] - 1) % 12 + 1
+        return end_year if end_month <= 9 else end_year + 1
+    stamp = (posting or {}).get("ats_published_at") or (posting or {}).get("first_seen_at") or ""
+    found = re.match(r"(20\d\d)-(\d\d)", str(stamp))
+    if not found:
+        return None
+    year, month = int(found[1]), int(found[2])
+    return year + 1 if month >= 8 else year
+
+
+def _extract_dates(clause, term, posting=None):
     text = clause.text
     result = []
     grad = GRAD_CUE.search(text)
@@ -843,7 +880,13 @@ def _extract_dates(clause, term):
                     windows.append((december, december))
             result.append(_rule("grad_window", clause, windows=windows, prohibited=bool(GRAD_PROHIBITED.search(text)),
                                 alternative=bool(OPEN_ALTERNATIVE.search(text))))
-    if RETURN_TO_SCHOOL.search(text) or ENROLLED_DURING.search(text):
+    fall = FALL_RETURN.search(text)
+    if fall:
+        result.append(_rule(
+            "enrollment", clause, term=term, return_after=True, recent_graduate=False,
+            alternative=bool(OPEN_ALTERNATIVE.search(text)), fall_year=_fall_year(fall, term, posting),
+        ))
+    elif RETURN_TO_SCHOOL.search(text) or ENROLLED_DURING.search(text):
         result.append(_rule(
             "enrollment", clause, term=term, return_after=bool(RETURN_TO_SCHOOL.search(text)),
             recent_graduate=bool(re.search(r"\bor\s+(?:be\s+)?(?:an?\s+)?recent(?:ly\s+graduated|\s+graduates?)\b", text, re.I)),
@@ -877,6 +920,15 @@ def _normalize_state(value):
     return key.upper() if key.upper() in STATE_CODES_SET else STATE_NAME_TO_CODE.get(key)
 
 
+WORLD_CITIES = json.loads((Path(__file__).parent / "data" / "world_cities.json").read_text(encoding="utf-8"))
+STATE_PREFIX_CITY = re.compile(r"(?P<state>[A-Za-z]{2})\s*-\s*(?P<city>[A-Za-z][\w .'’-]*)")
+
+
+def _city_key(value):
+    value = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode().lower()
+    return " ".join(value.replace(".", "").split())
+
+
 def _place(text, *, field=False, geography_hint=""):
     """Identify explicitly named countries, state codes after a city and locality text."""
     countries = {m.lastgroup for m in COUNTRY_RE.finditer(text)}
@@ -902,6 +954,11 @@ def _place(text, *, field=False, geography_hint=""):
         countries = {"US"}
     if CANADA_REGION.search(text) and countries <= {"CA"} and not city_matches:
         countries.add("CA")
+    prefixed = STATE_PREFIX_CITY.fullmatch(text.strip()) if field else None
+    if prefixed and prefixed["state"].upper() in STATE_CODES_SET and not explicit_country:
+        place = _city_key(prefixed["city"])
+        if not (prefixed["state"].upper() == "CA" and WORLD_CITIES.get(place) == "CA"):
+            countries, states = {"US"}, {prefixed["state"].upper()}
     if field and not states:
         countries.update(
             _normalize_country(m[0]) for m in LOCATION_COUNTRY_CODES.finditer(text)
@@ -912,6 +969,12 @@ def _place(text, *, field=False, geography_hint=""):
             )
         )
     countries.discard(None)
+    if field and not countries:
+        for token in re.split(r"[,;/|()–]+|\s+-\s+", text):
+            found = WORLD_CITIES.get(_city_key(token))
+            if found:
+                countries.add(found)
+                break
     city = None
     if len(city_matches) == 1 and countries == {"US"}:
         city = city_matches[0]["city"]
@@ -1025,7 +1088,11 @@ def _extract_other(clause):
             not denied or bool(re.search(r"\bwith\s+or\s+without\b", text, re.I))
         )
         rule = "offered" if allowed else "not_offered" if denied else "ambiguous"
-        result.append(_rule("sponsorship", clause, rule=rule, visa_specific=bool(VISA_CLASS.search(text))))
+        classes = {re.sub(r"[\s-]", "", m[0]).upper() for m in VISA_CLASS.finditer(text)}
+        # A denial that lists several classes ("CPT, H1B, OPT") is a blanket
+        # denial; one named class or a stated alternative offer stays narrow.
+        visa_specific = bool(classes) and (len(classes) == 1 or allowed or bool(re.search(r"\b(?:but|however)\b[^.\n]{0,40}\b(?:will|can|do)\s+sponsor", text, re.I)))
+        result.append(_rule("sponsorship", clause, rule=rule, visa_specific=visa_specific))
     citizen = CITIZENSHIP.search(text)
     if not citizen and CITIZEN_OR_PR.search(text) and re.search(r"\b(?:required|mandatory|only)\b", text, re.I):
         citizen = CITIZEN_OR_PR.search(text)
@@ -1097,7 +1164,7 @@ def extract_restrictions(posting: dict, description_text: str | None) -> list[di
         if clause.mode in {"optional", "waived"}:
             continue
         result.extend(_extract_academic(clause))
-        result.extend(_extract_dates(clause, term))
+        result.extend(_extract_dates(clause, term, posting))
         result.extend(_extract_other(clause))
         location = _extract_location(clause, posting)
         if location:
@@ -1291,6 +1358,11 @@ def _date_outcome(gate, value, profile):
 
     if value.get("alternative"):
         return "unknown", "Check the alternative route to meeting the enrollment requirement."
+    fall_year = value.get("fall_year")
+    if fall_year and month is not None:
+        if month >= fall_year * 12 + 9:
+            return "passes", "Applicant remains enrolled for the fall term the posting requires."
+        return "conflict", "Applicant graduates before the fall term the posting requires them to return for."
     if not term or month is None:
         return "unknown", "Check the additional enrollment condition with the employer."
     if month > term[1]:

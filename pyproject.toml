@@ -21,7 +21,7 @@ packages = ["internharness", "internharness.agent"]
 
 [tool.setuptools.package-data]
 internharness = ["boards.csv"]
-"internharness.agent" = ["skills/*/SKILL.md", "skills/*/assets/*.md"]
+"internharness.agent" = ["skills/*/SKILL.md", "skills/*/assets/*.md", "data/*.json", "data/NOTICE.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
