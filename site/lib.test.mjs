@@ -2,7 +2,20 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  CATEGORIES,
+  FRESHNESS_DEFAULT_DAYS,
+  FRESHNESS_OLDER_DAYS,
+  PREFERENCES_STORAGE_KEY,
+  PROFILE_STORAGE_KEY,
   buildReportIssueUrl,
+  formatPostedAge,
+  getAppliedIds,
+  hasSharedFilterParams,
+  loadPreferences,
+  parseSearchQuery,
+  savePreferences,
+  shouldShowOnboarding,
+  summarizePreferences,
   cloneDefaultFilters,
   createTrackerStore,
   countNewToday,
@@ -190,25 +203,28 @@ describe("preparePostings and filtering", () => {
     );
   });
 
-  it("applies default 30-day window and exposes Include older postings toggle", () => {
+  it("applies default 45-day cutoff and extends to 120 days with Show older roles", () => {
+    assert.equal(FRESHNESS_DEFAULT_DAYS, 45);
+    assert.equal(FRESHNESS_OLDER_DAYS, 120);
     const rows = [
       makeRow({ id: "recent-pub", ats_published_at: "2026-12-01", first_seen_exact: false }),
       makeRow({ id: "recent-exact", ats_published_at: null, first_seen_at: "2026-12-10T00:00:00Z", first_seen_exact: true }),
-      makeRow({ id: "old-45d", ats_published_at: "2026-11-01", first_seen_exact: true }),
-      makeRow({ id: "evergreen-120d", ats_published_at: "2026-08-15", first_seen_exact: true }),
+      makeRow({ id: "within-45d", ats_published_at: "2026-11-05", first_seen_exact: true }),
+      makeRow({ id: "old-60d", ats_published_at: "2026-10-15", first_seen_exact: true }),
+      makeRow({ id: "too-old-140d", ats_published_at: "2026-07-25", first_seen_exact: true }),
       makeRow({ id: "undated-inexact", ats_published_at: null, first_seen_at: "2026-12-16T08:00:00Z", first_seen_exact: false }),
     ];
     const prepped = preparePostings(rows);
 
     const defaultRes = filterPostings(prepped, cloneDefaultFilters(), { nowMs: NOW_MS });
-    assert.deepEqual(defaultRes.map((p) => p.id), ["recent-exact", "recent-pub", "undated-inexact"]);
+    assert.deepEqual(defaultRes.map((p) => p.id), ["recent-exact", "recent-pub", "within-45d", "undated-inexact"]);
 
     const olderRes = filterPostings(prepped, { ...cloneDefaultFilters(), includeOlder: true }, { nowMs: NOW_MS });
     assert.deepEqual(olderRes.map((p) => p.id), [
       "recent-exact",
       "recent-pub",
-      "old-45d",
-      "evergreen-120d",
+      "within-45d",
+      "old-60d",
       "undated-inexact",
     ]);
   });
@@ -430,9 +446,17 @@ describe("preparePostings and filtering", () => {
 describe("URL query string state round-trip", () => {
   it("serializes and parses all filter parameters and view losslessly", () => {
     const original = {
+      ...cloneDefaultFilters(),
       q: "san francisco swe",
+      categories: ["AI/ML", "Software"],
       roles: ["AI/ML", "CS"],
       term: "summer_2027",
+      state: "CA",
+      workMode: "remote",
+      postedWithin: "14",
+      thisWeek: true,
+      hideApplied: true,
+      sort: "best",
       usOnly: true,
       ats: "ashby",
       hideCitizenOnly: true,
@@ -776,5 +800,142 @@ describe("board eligibility and status", () => {
     const applied = splitBoardPostings(rows, tracker, "applied", profile);
     assert.equal(applied.excluded.length, 0);
     assert.deepEqual(applied.visible.map(({ posting }) => posting.id), ["unverified"]);
+  });
+});
+
+
+describe("role search expansion, typo tolerance, and location parsing", () => {
+  const rows = preparePostings([
+    makeRow({ id: "swe-exact", title: "Software Engineer Intern", category: "Software", location: "San Francisco, CA", states: ["CA"], ats_published_at: "2026-12-10" }),
+    makeRow({ id: "sde", title: "SDE Intern", category: "Software", location: "Seattle, WA", states: ["WA"], ats_published_at: "2026-12-11" }),
+    makeRow({ id: "backend", title: "Backend Developer Intern", category: "Software", location: "New York, NY", states: ["NY"], ats_published_at: "2026-12-12" }),
+    makeRow({ id: "frontend", title: "Frontend Engineering Intern", category: "Software", location: "Austin, TX", states: ["TX"], ats_published_at: "2026-12-13" }),
+    makeRow({ id: "fullstack", title: "Full Stack Intern", category: "Software", location: "New York, NY", states: ["NY"], ats_published_at: "2026-12-14" }),
+    makeRow({ id: "mobile", title: "iOS Mobile Engineer Intern", category: "Software", location: "Boston, MA", states: ["MA"], ats_published_at: "2026-12-14" }),
+    makeRow({ id: "platform", title: "Platform Infrastructure Intern", category: "Software", location: "Chicago, IL", states: ["IL"], ats_published_at: "2026-12-15" }),
+    makeRow({ id: "ml-eng", title: "Machine Learning Engineer Intern", category: "AI/ML", location: "San Francisco, CA", states: ["CA"], ats_published_at: "2026-12-15" }),
+    makeRow({ id: "llm-res", title: "LLM Research Intern (NLP & Computer Vision)", category: "AI/ML", location: "New York, NY", states: ["NY"], ats_published_at: "2026-12-14" }),
+    makeRow({ id: "da-nyc", title: "Data Analyst Intern", category: "Data", location: "New York, NY", states: ["NY"], ats_published_at: "2026-12-11" }),
+    makeRow({ id: "ds-nyc", title: "Data Science Intern", category: "Data", location: "New York, NY", states: ["NY"], ats_published_at: "2026-12-15" }),
+    makeRow({ id: "de-nyc", title: "Data Engineer Intern", category: "Data", location: "Brooklyn, NY", states: ["NY"], ats_published_at: "2026-12-15" }),
+    makeRow({ id: "da-sf", title: "Data Analyst Intern", category: "Data", location: "San Francisco, CA", states: ["CA"], ats_published_at: "2026-12-16" }),
+    makeRow({ id: "pm", title: "Associate Product Manager Intern", category: "Product", location: "New York, NY", states: ["NY"], ats_published_at: "2026-12-15" }),
+    makeRow({ id: "quant", title: "Quantitative Trading Intern", category: "Quant", location: "Chicago, IL", states: ["IL"], ats_published_at: "2026-12-15" }),
+  ]);
+
+  it("expands 'swe intern' to software, SDE, backend, frontend, full stack, mobile, platform, infrastructure ranked by closeness", () => {
+    const parsed = parseSearchQuery("swe intern");
+    assert.equal(parsed.hint, "Showing roles similar to 'software engineer'");
+    const res = filterPostings(rows, { ...cloneDefaultFilters(), q: "swe intern", sort: "best" }, { nowMs: NOW_MS });
+    const ids = res.map((p) => p.id);
+    for (const expected of ["swe-exact", "sde", "backend", "frontend", "fullstack", "mobile", "platform"]) {
+      assert.ok(ids.includes(expected), `Expected ${expected} in swe intern matches`);
+    }
+    assert.ok(!ids.includes("pm"));
+    assert.ok(!ids.includes("da-nyc"));
+    // Exact SWE/SDE/Software titles rank ahead of broader backend/mobile/platform roles.
+    assert.ok(ids.indexOf("swe-exact") < ids.indexOf("mobile"));
+    assert.ok(ids.indexOf("sde") < ids.indexOf("platform"));
+  });
+
+  it("expands 'ml intern' to machine learning, LLM, NLP, and computer vision roles", () => {
+    const parsed = parseSearchQuery("ml intern");
+    assert.equal(parsed.hint, "Showing roles similar to 'machine learning & AI'");
+    const res = filterPostings(rows, { ...cloneDefaultFilters(), q: "ml intern", sort: "best" }, { nowMs: NOW_MS });
+    const ids = res.map((p) => p.id);
+    assert.ok(ids.includes("ml-eng"));
+    assert.ok(ids.includes("llm-res"));
+    assert.ok(!ids.includes("pm"));
+  });
+
+  it("expands 'data analyst intern nyc' and filters to NY while ranking Data Analyst first", () => {
+    const parsed = parseSearchQuery("data analyst intern nyc");
+    assert.equal(parsed.locationState, "NY");
+    assert.equal(parsed.hint, "Showing roles similar to 'data & analytics' in New York City");
+    const res = filterPostings(rows, { ...cloneDefaultFilters(), q: "data analyst intern nyc", sort: "best" }, { nowMs: NOW_MS });
+    const ids = res.map((p) => p.id);
+    assert.equal(ids[0], "da-nyc");
+    assert.ok(ids.includes("ds-nyc"));
+    assert.ok(ids.includes("de-nyc"));
+    assert.ok(!ids.includes("da-sf"), "San Francisco data analyst should be excluded by nyc");
+  });
+
+  it("tolerates small typos and ignores filler words like summer 2027", () => {
+    const typo = parseSearchQuery("sofware intern summer 2027");
+    assert.equal(typo.hint, "Showing roles similar to 'software engineer'");
+    const res = filterPostings(rows, { ...cloneDefaultFilters(), q: "sofware intern summer 2027", sort: "best" }, { nowMs: NOW_MS });
+    assert.ok(res.some((p) => p.id === "swe-exact"));
+    assert.ok(res.some((p) => p.id === "backend"));
+  });
+
+  it("supports toggling between Newest and Best match sort on search results", () => {
+    const best = filterPostings(rows, { ...cloneDefaultFilters(), q: "data analyst intern nyc", sort: "best" }, { nowMs: NOW_MS });
+    assert.equal(best[0].id, "da-nyc");
+
+    const newest = filterPostings(rows, { ...cloneDefaultFilters(), q: "data analyst intern nyc", sort: "newest" }, { nowMs: NOW_MS });
+    assert.notEqual(newest[0].id, "da-nyc");
+    assert.ok(newest[0].sortMs >= newest[newest.length - 1].sortMs);
+  });
+});
+
+describe("onboarding preferences, persistence, quick toggles, and freshness age", () => {
+  it("persists onboarding preferences, summarizes them, and skips on repeat visits or shared links", () => {
+    const fake = makeFakeStorage();
+    const initial = loadPreferences(fake);
+    assert.equal(initial.completed, false);
+    assert.equal(shouldShowOnboarding(initial, ""), true);
+    assert.equal(shouldShowOnboarding(initial, "?q=swe+intern"), false);
+    assert.equal(hasSharedFilterParams("?cat=Software"), true);
+    assert.equal(hasSharedFilterParams(""), false);
+
+    const profile = {
+      categories: ["Software", "Data"],
+      gradYear: "2027",
+      degree: "bachelors",
+      visa: "opt-cpt",
+      where: "states",
+      states: ["NY", "CA"],
+    };
+    assert.equal(savePreferences(fake, profile), true);
+    assert.ok(fake.getItem(PREFERENCES_STORAGE_KEY));
+
+    const reloaded = loadPreferences(fake);
+    assert.equal(reloaded.completed, true);
+    assert.deepEqual(reloaded.profile, profile);
+    assert.equal(shouldShowOnboarding(reloaded, ""), false);
+    assert.equal(summarizePreferences(reloaded.profile), "Software, Data · 2027 · Bachelor's · F-1 · NY, CA");
+    assert.equal(summarizePreferences({}), "Edit preferences");
+  });
+
+  it("migrates legacy profile storage while still prompting onboarding once", () => {
+    const fake = makeFakeStorage({
+      [PROFILE_STORAGE_KEY]: JSON.stringify({ gradYear: "2028", visa: "sponsorship" }),
+    });
+    const loaded = loadPreferences(fake);
+    assert.equal(loaded.completed, false);
+    assert.equal(loaded.profile.gradYear, "2028");
+    assert.equal(loaded.profile.visa, "sponsorship");
+  });
+
+  it("supports Remote, Posted this week, and Hide applied quick toggles plus posted age formatting", () => {
+    const rows = preparePostings([
+      makeRow({ id: "today-remote", ats_published_at: "2026-12-16", location: "Remote - US", states: [], tags: { work_mode: { v: "remote", src: "rules", ev: "Remote" } } }),
+      makeRow({ id: "week-onsite", ats_published_at: "2026-12-13", location: "Austin, TX", states: ["TX"], tags: { work_mode: { v: "onsite", src: "rules", ev: "Onsite" } } }),
+      makeRow({ id: "older-20d", ats_published_at: "2026-11-26", location: "Remote - US", states: [], tags: { work_mode: { v: "remote", src: "rules", ev: "Remote" } } }),
+    ]);
+
+    assert.equal(formatPostedAge(rows[0], NOW_MS), "Posted today");
+    assert.equal(formatPostedAge(rows[1], NOW_MS), "Posted 3 days ago");
+
+    const remoteOnly = filterPostings(rows, { ...cloneDefaultFilters(), workMode: "remote" }, { nowMs: NOW_MS });
+    assert.deepEqual(remoteOnly.map((p) => p.id), ["today-remote", "older-20d"]);
+
+    const thisWeek = filterPostings(rows, { ...cloneDefaultFilters(), thisWeek: true }, { nowMs: NOW_MS });
+    assert.deepEqual(thisWeek.map((p) => p.id), ["today-remote", "week-onsite"]);
+
+    const appliedIds = getAppliedIds({ "today-remote": { status: "applied" } });
+    const hideApplied = filterPostings(rows, { ...cloneDefaultFilters(), hideApplied: true }, { nowMs: NOW_MS, appliedIds });
+    assert.deepEqual(hideApplied.map((p) => p.id), ["week-onsite", "older-20d"]);
+    assert.equal(CATEGORIES.length, 7);
   });
 });
