@@ -13,6 +13,7 @@ from ..tags import DEGREE_ORDER
 from .demand import FAMILIES
 from .eligibility import CLEARANCE_VALUES
 from .errors import error_message
+from .store import TRACKER_STATUSES
 from .local import require_local_platform
 
 
@@ -99,9 +100,47 @@ def _parser():
     packet.add_argument("--claim-id", action="append", help="Include specified confirmed claims only.")
     track = commands.add_parser("track", help="Record an application event locally.")
     track.add_argument("posting_id")
-    track.add_argument("event", choices=("saved", "prepared", "applied", "interview", "closed"))
+    track.add_argument("event", choices=TRACKER_STATUSES)
     track.add_argument("--event-id", help="Reuse on retry to avoid recording a second event.")
     track.add_argument("--note")
+    applicant = commands.add_parser("applicant", help="Manage private applicant details for form prefill.")
+    applicant_sub = applicant.add_subparsers(dest="applicant_command", required=True)
+    applicant_sub.add_parser("show", help="Print saved applicant details.")
+    app_set = applicant_sub.add_parser("set", help="Save or update private applicant details.")
+    app_set.add_argument("--first-name")
+    app_set.add_argument("--last-name")
+    app_set.add_argument("--preferred-name")
+    app_set.add_argument("--email")
+    app_set.add_argument("--phone")
+    app_set.add_argument("--phone-country-code")
+    app_set.add_argument("--city")
+    app_set.add_argument("--state")
+    app_set.add_argument("--country")
+    app_set.add_argument("--linkedin-url")
+    app_set.add_argument("--github-url")
+    app_set.add_argument("--portfolio-url")
+    app_set.add_argument("--school")
+    app_set.add_argument("--degree")
+    app_set.add_argument("--major")
+    app_set.add_argument("--graduation", help="Expected graduation YYYY-MM, or unknown.")
+    app_set.add_argument("--gpa", help="Numeric GPA, or unknown.")
+    app_set.add_argument("--allow-gpa", choices=("yes", "no", "unknown"))
+    app_set.add_argument("--work-authorized", choices=("yes", "no", "unknown"))
+    app_set.add_argument("--over-18", choices=("yes", "no", "unknown"))
+    app_set.add_argument("--prior-employer", action="append", default=None,
+                         help="Previous employer name (repeat), none, or unknown.")
+    app_set.add_argument("--start-availability")
+    app_set.add_argument("--how-did-you-hear")
+    app_set.add_argument("--eeo-gender")
+    app_set.add_argument("--eeo-race")
+    app_set.add_argument("--eeo-veteran")
+    app_set.add_argument("--eeo-disability")
+    app_set.add_argument("--resume-path", help="Path to an existing local .pdf resume, or unknown.")
+    apply_cmd = commands.add_parser("apply", help="Prepare a job application sheet or field answer map.")
+    apply_sub = apply_cmd.add_subparsers(dest="apply_command", required=True)
+    apply_prep = apply_sub.add_parser("prepare", help="Build apply sheet + Gemini prompt, or map scanned fields.")
+    apply_prep.add_argument("posting_id")
+    apply_prep.add_argument("--fields", type=Path, help="JSON file of scanned form fields.")
     review = commands.add_parser("review", help="Summarize tracker and plan progress and flag stale drafts.")
     review.add_argument("--application", help="Set next week's application target.")
     review.add_argument("--practice", help="Set next week's practice target.")
@@ -180,7 +219,72 @@ def _intake(store, args):
     return result
 
 
+def _applicant_set(store, args):
+    updates = {}
+    str_fields = (
+        "first_name", "last_name", "preferred_name", "email", "phone", "phone_country_code",
+        "city", "state", "country", "linkedin_url", "github_url", "portfolio_url",
+        "school", "degree", "major", "graduation", "start_availability", "how_did_you_hear",
+        "resume_path",
+    )
+    for key in str_fields:
+        val = getattr(args, key)
+        if val is not None:
+            updates[key] = None if val == "unknown" else val
+    if args.gpa is not None:
+        if args.gpa == "unknown":
+            updates["gpa"] = None
+        else:
+            try:
+                updates["gpa"] = float(args.gpa)
+            except ValueError:
+                raise ValueError("INVALID_INPUT: Enter a numeric GPA.") from None
+    for key in ("allow_gpa", "work_authorized", "over_18"):
+        val = getattr(args, key)
+        if val is not None:
+            updates[key] = None if val == "unknown" else (val == "yes")
+    if args.prior_employer is not None:
+        if args.prior_employer == ["unknown"]:
+            updates["prior_employers"] = None
+        elif args.prior_employer == ["none"]:
+            updates["prior_employers"] = []
+        else:
+            updates["prior_employers"] = [
+                item.strip() for item in args.prior_employer if item.strip() and item not in {"unknown", "none"}
+            ]
+    eeo = {}
+    for key in ("gender", "race", "veteran", "disability"):
+        val = getattr(args, f"eeo_{key}")
+        if val is not None:
+            eeo[key] = None if val == "unknown" else val
+    if eeo:
+        updates["eeo"] = eeo
+    if not updates:
+        raise ValueError("INVALID_INPUT: Supply at least one applicant detail option.")
+    profile = store.update("profile", {"applicant": updates})
+    return {"applicant": profile.get("applicant", {}), "updated_at": profile["updated_at"]}
+
+
+def _load_fields_json(path: Path):
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        raise ValueError("INVALID_INPUT: Could not read the fields JSON file.") from None
+    if len(raw) > 2 * 1024 * 1024:
+        raise ValueError("INVALID_INPUT: Fields JSON file exceeds the size limit.")
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        raise ValueError("INVALID_INPUT: Fields file must contain valid UTF-8 JSON.") from None
+    if isinstance(parsed, dict) and isinstance(parsed.get("fields"), list):
+        return parsed["fields"]
+    if isinstance(parsed, list):
+        return parsed
+    raise ValueError("INVALID_INPUT: Fields JSON must be a list of fields or a scan result object.")
+
+
 def _private_command(root, args):
+    from .apply import prepare_apply
     from .fetch_details import match_with_details
     from .snapshot import active_snapshot
     from .store import Store, confirmed_stories
@@ -190,6 +294,10 @@ def _private_command(root, args):
         return _intake(store, args)
     if args.command == "confirm":
         return store.confirm(args.proposal_id)
+    if args.command == "applicant":
+        if args.applicant_command == "show":
+            return {"applicant": store.read("profile").get("applicant", {})}
+        return _applicant_set(store, args)
     from .workflow import build_packet, make_plan, posting_snapshot, review
 
     snapshot = active_snapshot(root)
@@ -214,6 +322,9 @@ def _private_command(root, args):
         return make_plan(store, snapshot, args.gap)
     if args.command == "packet":
         return build_packet(store, snapshot, args.posting_id, args.claim_id)
+    if args.command == "apply":
+        fields = _load_fields_json(args.fields) if args.fields is not None else None
+        return prepare_apply(store, snapshot, args.posting_id, fields=fields)
     return store.append_event(
         args.event_id or uuid4().hex, args.posting_id, args.event, args.note,
         posting_snapshot(snapshot, args.posting_id),

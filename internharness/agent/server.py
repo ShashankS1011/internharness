@@ -12,6 +12,8 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
 from ..tags import DEGREE_ORDER, TAG_KEYS, TAG_SOURCES, TAG_STATUSES
+from .applicant import ALL_APPLICANT_FIELDS, EEO_FIELDS
+from .apply import KNOWN_ATS, prepare_apply
 from .demand import ALL_SKILLS, FAMILIES, VOCABULARIES, safe_url
 from .eligibility import CLEARANCE_VALUES
 from .errors import error_message
@@ -59,6 +61,10 @@ def optional(fields):
     return obj(fields, required=[])
 
 
+def nested_optional(fields):
+    return {"type": "object", "properties": fields, "additionalProperties": False}
+
+
 FAMILY = enum(*FAMILIES)
 KIND = enum("core", "preferred")
 EVIDENCE = obj({
@@ -83,26 +89,60 @@ TAGS = obj({
     })
     for name in TAG_KEYS
 }, required=[])
-LOCATION = optional({"country": NULLABLE_STRING, "state": NULLABLE_STRING, "city": NULLABLE_STRING})
-ELIGIBILITY = optional({
+LOCATION = {"type": ["object", "null"], "properties": {
+    "country": NULLABLE_STRING, "state": NULLABLE_STRING, "city": NULLABLE_STRING,
+}, "additionalProperties": False}
+ELIGIBILITY = nested_optional({
     "citizenship": enum("us_citizen", "us_permanent_resident", "non_us_citizen", None),
     "needs_sponsorship": {"type": ["boolean", "null"]},
     "class_year": {"type": ["integer", "null"], "minimum": 1900, "maximum": 2200},
     "degree": enum(*DEGREE_ORDER, None),
     "major": NULLABLE_STRING,
     "graduation": {"type": ["string", "null"], "pattern": "^\\d{4}-(?:0[1-9]|1[0-2])$"},
-    "location": {"anyOf": [LOCATION, {"type": "null"}]},
+    "location": LOCATION,
     "relocate": enum("us", "state", "none", None),
-    "languages": {"anyOf": [array(NONEMPTY), {"type": "null"}]},
+    "languages": {"type": ["array", "null"], "items": NONEMPTY},
     "gpa": {"type": ["number", "null"], "minimum": 0, "maximum": 100},
     "clearance": enum(*CLEARANCE_VALUES, None),
 })
+ELIGIBILITY_INPUT = nested_optional({
+    "citizenship": {}, "needs_sponsorship": {}, "class_year": {}, "degree": {},
+    "major": {}, "graduation": {},
+    "location": {"type": ["object", "null"], "properties": {"country": {}, "state": {}, "city": {}},
+                 "additionalProperties": False},
+    "relocate": {}, "languages": {}, "gpa": {}, "clearance": {},
+})
+# Compact closed schema for tools/list; validate_applicant enforces exact field types and formats.
+APPLICANT_INPUT = nested_optional({
+    **{name: {} for name in sorted(ALL_APPLICANT_FIELDS - {"eeo"})},
+    "eeo": {"type": ["object", "null"], "properties": {k: {} for k in sorted(EEO_FIELDS)}, "additionalProperties": False},
+})
+APPLICANT_OUTPUT = nested_optional({
+    "first_name": NULLABLE_STRING, "last_name": NULLABLE_STRING, "preferred_name": NULLABLE_STRING,
+    "email": NULLABLE_STRING, "phone": NULLABLE_STRING, "phone_country_code": NULLABLE_STRING,
+    "city": NULLABLE_STRING, "state": NULLABLE_STRING, "country": NULLABLE_STRING,
+    "linkedin_url": NULLABLE_STRING, "github_url": NULLABLE_STRING, "portfolio_url": NULLABLE_STRING,
+    "school": NULLABLE_STRING, "degree": NULLABLE_STRING, "major": NULLABLE_STRING,
+    "graduation": NULLABLE_STRING, "gpa": {"type": ["number", "null"], "minimum": 0, "maximum": 100},
+    "allow_gpa": {"type": ["boolean", "null"]}, "work_authorized": {"type": ["boolean", "null"]},
+    "over_18": {"type": ["boolean", "null"]},
+    "prior_employers": {"type": ["array", "null"], "items": NONEMPTY},
+    "start_availability": NULLABLE_STRING, "how_did_you_hear": NULLABLE_STRING,
+    "eeo": {
+        "type": ["object", "null"],
+        "properties": {k: NULLABLE_STRING for k in sorted(EEO_FIELDS)},
+        "additionalProperties": False,
+    },
+    "resume_path": NULLABLE_STRING,
+})
 PROFILE_FIELDS = {
     "target_family": FAMILY, "weekly_hours": {"type": "integer", "minimum": 0, "maximum": 168},
-    "eligibility": ELIGIBILITY,
+    "eligibility": ELIGIBILITY_INPUT, "applicant": APPLICANT_INPUT,
 }
 PROFILE = obj({
-    "schema_version": VERSION, "updated_at": STRING, "source_locators": array(STRING), **PROFILE_FIELDS,
+    "schema_version": VERSION, "updated_at": STRING, "source_locators": array(STRING),
+    "target_family": FAMILY, "weekly_hours": {"type": "integer", "minimum": 0, "maximum": 168},
+    "eligibility": ELIGIBILITY, "applicant": APPLICANT_OUTPUT,
 }, required=["schema_version"])
 LEVEL = enum("studied", "demonstrated")
 SKILL_IDS = array(enum(*sorted(ALL_SKILLS)))
@@ -119,15 +159,15 @@ STORY = obj({
     "claims": array(obj({"claim_id": STRING, "text": STRING})),
     "skill_ids": SKILL_IDS, "level": LEVEL, "confirmed_at": NULLABLE_STRING,
 })
-PROJECT = optional({
+PROJECT = nested_optional({
     "title": STRING, "minutes": {"type": "integer", "minimum": 1},
     "deliverable": STRING, "completion_test": STRING,
     "milestones": array(obj({"task": STRING, "completed": BOOLEAN})),
 })
-DSA_CADENCE = optional({
+DSA_CADENCE = nested_optional({
     "sessions_per_week": COUNT, "missed_concepts": array(STRING), "next_practice_date": NULLABLE_STRING,
 })
-WEEKLY_TARGETS = optional({"application": STRING, "practice": STRING, "build": STRING})
+WEEKLY_TARGETS = nested_optional({"application": STRING, "practice": STRING, "build": STRING})
 PLAN_FIELDS = {
     "selected_gap": STRING, "project": PROJECT, "dsa_cadence": DSA_CADENCE, "weekly_targets": WEEKLY_TARGETS,
 }
@@ -168,6 +208,38 @@ COMPACT_MATCH_ENTRY = obj({
     "posting_id", "company", "title", "url", "eligibility_status",
     "reason", "date", "covered_core", "total_core", "fit_basis", "missing_skills",
 ])
+
+
+APPLY_FIELD_INPUT = obj({
+    "id": NONEMPTY, "label": STRING, "kind": STRING,
+    "required": {}, "options": {}, "value": {}, "section": {},
+}, required=["id", "label", "kind"])
+APPLY_SHEET = obj({
+    "mode": {"const": "sheet"},
+    "posting_id": STRING, "url": STRING, "company": STRING, "title": STRING,
+    "ats": enum(*KNOWN_ATS, "other"),
+    "knockouts": array(obj({
+        "gate": STRING, "outcome": enum("conflict", "unknown"),
+        "reason": STRING, "quote": NULLABLE_STRING,
+    })),
+    "resume_path": NULLABLE_STRING,
+    "draft_answers": array(obj({"heading": STRING, "text": STRING})),
+    "missing_fields": array(STRING),
+    "gemini_prompt_path": STRING,
+    "rules": array(STRING),
+})
+APPLY_ANSWER = obj({
+    "id": STRING, "value": NULLABLE_STRING,
+    "reason": enum("ask_student", "essay", "consent", "attestation", "knockout", "unknown", None),
+})
+APPLY_ANSWERS = obj({
+    "mode": {"const": "answers"},
+    "posting_id": STRING,
+    "ats": enum(*KNOWN_ATS, "other"),
+    "answers": array(APPLY_ANSWER),
+    "answered_count": COUNT,
+    "unanswered_count": COUNT,
+})
 
 
 def envelope(data):
@@ -419,6 +491,21 @@ def packet_result(context, posting_id, claim_ids):
     return data, f"Saved a local draft with {len(data['cited_claims'])} confirmed claims."
 
 
+def apply_prepare_result(context, posting_id, fields=None):
+    data = prepare_apply(Store(context.root), context.require_snapshot(), posting_id, fields=fields)
+    if data["mode"] == "sheet":
+        text = (
+            f"Prepared {data['ats']} apply sheet for {data['company']} "
+            f"({len(data['knockouts'])} knockout warnings, {len(data['missing_fields'])} missing fields). {NOTICE}"
+        )
+    else:
+        text = (
+            f"Mapped {data['answered_count']} form fields "
+            f"({data['unanswered_count']} need review or student input). {NOTICE}"
+        )
+    return data, text
+
+
 def tracker_result(context, event_id, posting_id, status, note=None):
     data = Store(context.root).append_event(
         event_id, posting_id, status, note, posting_snapshot(context.snapshot, posting_id),
@@ -544,6 +631,12 @@ PRIVATE_TOOLS = (
             required=["event_id", "posting_id", "status"]),
         obj({"event_id": STRING, "posting_id": STRING, "status": TRACKER_STATUS, "deduplicated": BOOLEAN}),
         tracker_result, read_only=False, snapshot_access="optional",
+    ),
+    Registration(
+        "ih_apply_prepare", "Build an apply sheet and Gemini prompt, or map form fields to answers.",
+        obj({"posting_id": NONEMPTY, "fields": array(APPLY_FIELD_INPUT)}, required=["posting_id"]),
+        {"anyOf": [APPLY_SHEET, APPLY_ANSWERS]},
+        apply_prepare_result, read_only=False, snapshot_access="required",
     ),
 )
 
