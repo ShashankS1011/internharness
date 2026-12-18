@@ -699,3 +699,12 @@ def test_lever_required_mark_does_not_hide_labels(greenhouse_application):
     answers = _by_id(prepare_apply(store, snap, POSTING_ID, fields=fields))
     assert answers["name"]["value"] == "Jordan Rivera"
     assert answers["email"]["value"] == "jordan@example.edu"
+
+
+def test_degree_without_known_options_is_readable_with_alternatives(greenhouse_application):
+    store, snap, _ = greenhouse_application
+    store.update("profile", {"applicant": {"degree": "bachelors"}})
+    fields = [{"id": "deg", "label": "Degree", "kind": "combobox", "options": []}]
+    answer = _by_id(prepare_apply(store, snap, POSTING_ID, fields=fields))["deg"]
+    assert answer["value"] == "Bachelor's"
+    assert "Bachelor's degree" in answer["alternatives"] and "Bachelors" in answer["alternatives"]

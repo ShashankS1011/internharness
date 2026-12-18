@@ -253,6 +253,8 @@
 			for (const el of all(d, COMBO + ", input, textarea, select")) {
 				if (el.tagName === "INPUT" && /^(hidden|password|submit|button|reset|image)$/.test(el.type)) continue;
 				if (el.type !== "file" && !isVisible(el)) continue;
+				// Search boxes inside open menus (e.g. the phone country list) are not form fields.
+				if (el.closest(MENU) || el.closest(".iti__dropdown-content")) continue;
 				const kind = el.matches(COMBO) ? "combobox" : inputKind(el);
 				const scope = kind === "combobox" ? ".select-shell, .select, " + FIELD : GROUP + ", " + FIELD;
 				const container = el.closest(scope) || el.parentElement;
@@ -446,6 +448,26 @@
 			return pickOption(text, options, owners.length === 1 ? owner.section + " " + owner.label : "legal");
 		}
 
+		// Read-only: the selector of the one option in this control's open menu that matches
+		// the answer (or one of its alternatives), for clients that click through locators.
+		function optionFor(sel, values) {
+			const el = d.querySelector(sel);
+			if (!el) return { ok: false, reason: "no_field" };
+			scan();
+			const spec = [...registry.values()].find((s) => s.el === el);
+			if (!spec) return { ok: false, reason: "no_field" };
+			const options = ownedOptions(spec), texts = options.map(textOf);
+			for (const value of [].concat(values)) {
+				if (isRefusedAction(value)) return refusal("refused_submit");
+				const hit = matchOption(value, texts, spec.section + " " + spec.label);
+				const option = options[texts.indexOf(hit)];
+				if (option && !isRefusedAction(hit) && option.type !== "submit") {
+					return { ok: true, sel: selectorFor(option), text: hit };
+				}
+			}
+			return { ok: false, reason: "option_not_found", options: texts.slice(0, 20) };
+		}
+
 		function clickNext() {
 			let refused = false;
 			for (const el of all(d, 'button, input[type="button"], input[type="submit"], a[role="button"]')) {
@@ -460,7 +482,7 @@
 		return {
 			_busy: false, _out: null,
 			norm, normalizeLabel, isRefusedAction, isSafeNextAction, isRefusedCheckbox, isRefusedField,
-			matchOption, coerceFillMap, detectAts, scan, fill, focus, clickOpt, clickNext,
+			matchOption, coerceFillMap, detectAts, scan, fill, focus, clickOpt, clickNext, optionFor,
 			run(method, arg) {
 				if (this._busy) return "busy";
 				if (typeof this[method] !== "function" || method === "run" || method === "result") return "unknown method";

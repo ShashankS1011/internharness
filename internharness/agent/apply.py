@@ -868,6 +868,11 @@ def _answer_field(field: dict, details: dict, drafts: list[dict[str, str]], comp
         val = details.get("degree")
         if not val:
             return nope("ask_student")
+        if not options and val in DEGREE_SYNONYMS:
+            # Menu options are unknown until it opens: send readable text and the usual variants.
+            shown = {"bachelors": "Bachelor's", "masters": "Master's", "phd": "PhD"}[val]
+            variants = [s for s in DEGREE_SYNONYMS[val] if s.casefold() != shown.casefold() and len(s) > 3]
+            return {"id": fid, "value": shown, "alternatives": [v[:1].upper() + v[1:] for v in variants]}
         matched = _match_option(val, options, category="degree")
         return ok(matched) if matched is not None else nope("ask_student")
 

@@ -649,3 +649,28 @@ describe("sealed page contexts", () => {
     assert.equal("IH" in window, false);
   });
 });
+
+describe("optionFor for locator-based clients", () => {
+  it("returns the matching option's selector without clicking anything", () => {
+    const relocate = reactField("relocate", "Willing to relocate?");
+    const gender = reactField("gender", "Please select your gender");
+    const [yes, no] = relocate.open("Yes", "No");
+    const genderOptions = gender.open("Male", "Female", "Prefer not to say");
+    const { doc, win } = makeDoc([relocate.shell, gender.shell]);
+    const kit = IH._withDom(doc, win);
+
+    const hit = kit.optionFor("#relocate", "No");
+    assert.deepEqual(hit, { ok: true, sel: "#react-select-relocate-option-1", text: "No" });
+    assert.equal(yes.clicked || no.clicked, false);
+
+    const missing = kit.optionFor("#relocate", "Maybe");
+    assert.equal(missing.reason, "option_not_found");
+    assert.deepEqual(missing.options, ["Yes", "No"]);
+
+    // EEO: only complete option text, trying the decline alternatives in order.
+    assert.equal(kit.optionFor("#gender", ["Decline to self-identify", "Prefer not to say"]).text, "Prefer not to say");
+    assert.equal(kit.optionFor("#gender", "Prefer not").ok, false);
+    assert.equal(genderOptions.some((o) => o.clicked), false);
+    assert.equal(kit.optionFor("#nope", "No").reason, "no_field");
+  });
+});
