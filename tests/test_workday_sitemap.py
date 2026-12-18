@@ -445,7 +445,7 @@ def test_provisional_fields_replaced_by_cxs_detail_direct_and_lambda_handoff(tmp
     state = apply_poll(empty_state(), results, observed_at="2026-12-18T00:00:00Z")
     pid = f"{INMAR_BOARD.key}:JY2627638"
     assert state["postings"][pid]["title_source"] == "sitemap"
-    assert state["postings"][pid]["posting"]["us_flag"] == "Unknown"
+    assert state["postings"][pid]["posting"]["location"] == "Headquarters Winston Salem NC"
 
     state_direct, cache_direct, summary_direct = asyncio.run(
         enrich_state(
