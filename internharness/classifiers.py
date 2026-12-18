@@ -16,6 +16,10 @@ STATES = set("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA 
 US = re.compile(r"\b(?:United States(?: of America)?|USA|U\.S\.A\.?|U\.S\.|US(?=[ ,;:/-]|$)|Puerto Rico|Guam)\b|\b(?:New York|California|Texas|Massachusetts|Washington DC|Seattle|San Francisco|San Jose|Boston|Chicago|Los Angeles|Silicon Valley|Bay Area|Atlanta|Dallas|Austin|Denver|Houston|Pittsburgh|Detroit|Raleigh|Baltimore|Philadelphia|Minneapolis|New Jersey)\b", re.I)
 NON_US = re.compile(r"\b(?:Canada|Toronto|Vancouver|Montr[eé]al|Ottawa|Qu[eé]bec|Waterloo, ON|India|Bangalore|Bengaluru|Hyderabad|Mumbai|Pune|Gurgaon|Chennai|United Kingdom|UK|London|Scotland|England|Ireland|Dublin|France|Paris|Germany|Munich|Berlin|Poland|Warsaw|Spain|Madrid|Netherlands|Amsterdam|Portugal|Lisbon|China|Shanghai|Beijing|Shenzhen|Taiwan|Taipei|Singapore|Japan|Tokyo|Israel|Tel Aviv|South Korea|Seoul|Australia|Sydney|Brazil|São Paulo|Mexico|Argentina|Czechia|Prague|Switzerland|Z[uü]rich|Sweden|Stockholm|Denmark|Copenhagen|Finland|Belgium|Austria|Italy|Milan|Hong Kong|Romania|Bucharest|Hungary|Budapest|Luxembourg|Malaysia|Philippines|Indonesia|Vietnam|UAE|Dubai|Egypt|South Africa|Pakistan|New Zealand)\b", re.I)
 NON_US_CODES = set("CA GB UK IE FR DE PL ES NL PT CN TW SG JP IL IN KR AU BR MX AR CZ CH SE DK FI BE AT IT HK RO HU LU MY PH ID VN AE EG ZA PK NZ".split())
+CITY_STATE_SUFFIX = re.compile(
+    r"^\s*[\w.'’ -]+?,\s*(?P<state>[A-Z]{2})(?=\s*(?:\d{5}(?:-\d{4})?\b|\([^)]*\)\s*$|"
+    r"[-–—]\s*(?i:hybrid|remote|on[- ]?site)\s*$|$))"
+)
 
 
 def role(title, context=""):
@@ -34,6 +38,12 @@ def geography(locations, country=""):
     seen = set()
     for place in locations:
         for part in re.split(r"[;|\n/]|\s+[•·]\s+", place):
+            state_suffix = CITY_STATE_SUFFIX.match(part)
+            if state_suffix and state_suffix["state"] in STATES - NON_US_CODES:
+                # An unambiguous USPS code in a structured city/state label
+                # takes precedence over an internationally shared city name.
+                seen.add("US")
+                continue
             foreign = bool(NON_US.search(part))
             state = any(code in STATES for code in re.findall(r",\s*([A-Z]{2})(?:$|\b)", part))
             explicit_us = bool(re.search(r"\b(?:United States|USA|US)\b|U\.S\.", part))
