@@ -12,10 +12,10 @@ import boto3
 import httpx
 
 from internharness.cli import now, summarize
-from internharness.enrich import parse_detail_response
+from internharness.enrich import extract_workday_detail_fields, parse_detail_response
 from internharness.poll import make_http_client, poll_boards
 from internharness.registry import load_registry, select_boards
-from internharness.state import extract_deep_cursors
+from internharness.state import extract_deep_cursors, extract_open_boards
 from internharness.workday_details import (
     HostTokenBucket,
     MAX_BACKLOG_BYTES,
@@ -25,7 +25,7 @@ from internharness.workday_details import (
     MAX_SHARD_BYTES,
     build_poll_metrics,
     classify_failure_reason,
-    parse_workday_job_page_jsonld,
+    parse_workday_job_page_jsonld_detail,
     valid_listing_hash,
     valid_workday_details,
     workday_job_page_url,
@@ -74,7 +74,7 @@ def backlog_target(item, boards):
     if not isinstance(item, dict):
         return None
     required = {"id", "url", "listing_hash"}
-    if not required.issubset(item) or not (set(item) - required).issubset({"sibling_count"}):
+    if not required.issubset(item) or not (set(item) - required).issubset({"sibling_count", "provisional"}):
         return None
     if not valid_listing_hash(item["listing_hash"]):
         return None
@@ -82,6 +82,8 @@ def backlog_target(item, boards):
         sibs = item["sibling_count"]
         if type(sibs) is not int or sibs < 0:
             return None
+    if "provisional" in item and type(item["provisional"]) is not bool:
+        return None
     pid, url = item.get("id"), item.get("url")
     if (
         not isinstance(pid, str) or len(pid) > 1024 or not isinstance(url, str)
@@ -234,6 +236,10 @@ async def fetch_details(
                 outcome, description = parse_detail_response("workday", status, payload)
                 if outcome == "ok" and description:
                     enriched = dict(detail, outcome="ok", text=description, source="cxs")
+                    if item.get("provisional"):
+                        candidate = dict(enriched, **extract_workday_detail_fields(payload))
+                        if valid_workday_details({pid: candidate}, board.key):
+                            enriched = candidate
                     if valid_workday_details({pid: enriched}, board.key):
                         active_bucket.record_success(host)
                         detail = enriched
@@ -284,9 +290,13 @@ async def fetch_details(
                                 )
                                 cxs_error = f"HTTP {p_status}"
                             else:
-                                p_outcome, p_text = parse_workday_job_page_jsonld(p_status, page_resp.text)
+                                p_outcome, p_text, p_fields = parse_workday_job_page_jsonld_detail(p_status, page_resp.text)
                                 if p_outcome == "ok" and p_text:
                                     enriched = dict(detail, outcome="ok", text=p_text, source="jsonld")
+                                    if item.get("provisional") and p_fields:
+                                        candidate = dict(enriched, **p_fields)
+                                        if valid_workday_details({pid: candidate}, board.key):
+                                            enriched = candidate
                                     if valid_workday_details({pid: enriched}, board.key):
                                         active_bucket.record_success(host)
                                         detail = enriched
@@ -349,10 +359,14 @@ def handler(event, context):
     shard, total = event["shard"], event["of"]
     boards = select_boards(load_registry(), providers=["workday"], shard=shard, total=total)
     try:
-        cursors = extract_deep_cursors(fetch_state())
+        remote_state = fetch_state()
+        cursors = extract_deep_cursors(remote_state)
+        open_boards = extract_open_boards(remote_state)
     except Exception as error:
         LOG.warning("Could not load Workday cursors (%s). Polling with empty cursors.", type(error).__name__)
+        remote_state = None
         cursors = {}
+        open_boards = set()
 
     def remaining_poll_seconds():
         return (context.get_remaining_time_in_millis() - WRITE_RESERVE_MS) / 1000
@@ -363,8 +377,11 @@ def handler(event, context):
                 "deep_cursors": cursors,
                 "remaining_poll_seconds": remaining_poll_seconds,
             }
-            if "client" in inspect.signature(poll_boards).parameters:
+            poll_params = inspect.signature(poll_boards).parameters
+            if "client" in poll_params:
                 poll_kwargs["client"] = client
+            if "open_boards" in poll_params and open_boards:
+                poll_kwargs["open_boards"] = open_boards
             results = await poll_boards(boards, **poll_kwargs)
             detail_stats = await fetch_details(boards, results, remaining_poll_seconds, client=client)
             return results, detail_stats

@@ -23,7 +23,7 @@ RECORD_FIELDS = {
     "first_seen_exact", "ats_published_at", "term_guess", "role_family",
     "us_flag", "tags", "tag_status",
 }
-OPTIONAL_RECORD_FIELDS = {"description_source"}
+OPTIONAL_RECORD_FIELDS = {"description_source", "title_source"}
 META_FIELDS = {"generated_at", "boards_ok", "boards_total"}
 TAG_KEY_SET = frozenset(TAG_KEYS)
 TAG_ENTRY_FIELDS = frozenset({"v", "src", "ev"})
@@ -133,6 +133,9 @@ def validate_feed(feed):
             board_prefix = ":".join(row["id"].split(":", 2)[:2]) if row["id"].count(":") >= 2 else None
             if not valid_description_source(row["description_source"], board=board_prefix):
                 raise ValueError(f"invalid description_source: {row['description_source']!r}")
+        if "title_source" in row and row["title_source"] is not None:
+            if row["title_source"] != "sitemap":
+                raise ValueError(f"invalid title_source: {row['title_source']!r}")
     return True
 
 
@@ -180,6 +183,9 @@ def build_feeds(state, results, *, generated_at, meta_counts=None):
         desc_source = rec.get("description_source")
         if isinstance(desc_source, str) and desc_source:
             row["description_source"] = desc_source
+        title_source = rec.get("title_source")
+        if isinstance(title_source, str) and title_source:
+            row["title_source"] = title_source
         if _aware_date(row["first_seen_at"]) == day:
             daily_rows.append(row)
         if not rec.get("closed_at"):

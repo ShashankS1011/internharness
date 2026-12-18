@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .classifiers import geography, role, term_values
 from .poll import (
     CookieFreeTransport,
     Network,
@@ -26,6 +27,7 @@ from .poll import (
     canonical_url,
     host_cluster_key,
     identifier,
+    parse_workday_posted_on,
     timestamp,
 )
 from .registry import Board, load_registry, shard_index
@@ -354,6 +356,55 @@ def extract_workday_start_date(payload) -> str | None:
     return timestamp(val)
 
 
+def extract_workday_detail_fields(payload, *, observed_at: datetime | None = None) -> dict:
+    """Extract authoritative title, location, country, and posted date from Workday CXS detail JSON."""
+    if not isinstance(payload, dict):
+        return {}
+    info = payload.get("jobPostingInfo")
+    if not isinstance(info, dict):
+        return {}
+    fields: dict[str, str] = {}
+    raw_title = info.get("title")
+    if isinstance(raw_title, str) and raw_title.strip():
+        fields["title"] = raw_title.strip()[:500]
+    locations: list[str] = []
+    for candidate in (
+        info.get("location"),
+        as_object(info.get("jobRequisitionLocation")).get("descriptor"),
+        *as_list(info.get("additionalLocations")),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            locations.append(candidate.strip())
+    if locations:
+        joined_parts: list[str] = []
+        total_len = 0
+        for loc in dict.fromkeys(locations):
+            sep = 2 if joined_parts else 0
+            if joined_parts and total_len + sep + len(loc) > 500:
+                break
+            joined_parts.append(loc[:500])
+            total_len += sep + len(joined_parts[-1])
+        fields["location"] = "; ".join(joined_parts)
+    req_country = as_object(as_object(info.get("jobRequisitionLocation")).get("country"))
+    top_country = as_object(info.get("country"))
+    country_code = req_country.get("alpha2Code") or top_country.get("alpha2Code")
+    country_desc = req_country.get("descriptor") or top_country.get("descriptor")
+    if isinstance(country_code, str) and country_code.strip():
+        fields["country"] = country_code.strip()[:64]
+    elif isinstance(country_desc, str) and country_desc.strip():
+        low_desc = country_desc.strip().lower()
+        if low_desc in {"united states", "united states of america", "usa", "us"}:
+            fields["country"] = "US"
+        else:
+            fields["country"] = country_desc.strip()[:64]
+    start_date = extract_workday_start_date(payload) or parse_workday_posted_on(
+        info.get("postedOn"), observed_at=observed_at
+    )
+    if start_date:
+        fields["start_date"] = start_date
+    return fields
+
+
 def _apply_tags_to_record(rec: dict, text: str, *, sha: str, lhash: str, timestamp: str) -> None:
     if rec.get("tag_status") != "reviewed":
         rec["tags"] = tag_posting(rec["posting"].get("title", ""), text)
@@ -420,16 +471,37 @@ def _round_robin_by_title(items_by_tenant: dict[str, dict[str, list[tuple]]]) ->
     return scheduled
 
 
+def _split_grouped_missing(
+    groups: dict[tuple[str, str], list[tuple]],
+) -> tuple[dict[str, dict[str, list[tuple]]], dict[str, dict[str, list[tuple]]]]:
+    target: dict[str, dict[str, list[tuple]]] = defaultdict(lambda: defaultdict(list))
+    other: dict[str, dict[str, list[tuple]]] = defaultdict(lambda: defaultdict(list))
+    for (board_key, group_title), members in groups.items():
+        members.sort(key=lambda entry: (entry[0], -entry[1], entry[2]))
+        attempts, _, pid, board, posting, lhash = members[0]
+        newest_ts = max(entry[1] for entry in members)
+        is_target = any(entry[4].get("role_family") != "Other" for entry in members)
+        sibling_count = len(members) - 1
+        bucket = target if is_target else other
+        bucket[board_key][group_title].append((attempts, newest_ts, pid, board, posting, lhash, sibling_count))
+    return target, other
+
+
 def build_workday_backlog(state: dict, cache: dict, *, registry_path=None) -> list[dict]:
     """Build priority-ordered, near-duplicate-grouped Workday detail backlog.
 
     Order:
-    1. Missing target-family groups (role_family != "Other"), newest first, one per (board, normalized_title).
-    2. Missing "Other" groups, newest first, one per (board, normalized_title).
-    3. Low-priority own-text upgrades for sibling-filled target-family postings, round-robin across titles.
-    4. Low-priority own-text upgrades for sibling-filled "Other" postings, round-robin across titles.
+    1. Provisional sitemap-discovered postings awaiting real title/location/date/description
+       (missing target-family, missing Other, then sibling-filled provisional target/Other).
+    2. Missing target-family groups (role_family != "Other"), newest first, one per (board, normalized_title).
+    3. Missing "Other" groups, newest first, one per (board, normalized_title).
+    4. Low-priority own-text upgrades for sibling-filled target-family postings, round-robin across titles.
+    5. Low-priority own-text upgrades for sibling-filled "Other" postings, round-robin across titles.
     """
     boards = {board.key: board for board in load_registry(registry_path) if board.ats == "workday"}
+    provisional_missing_groups: dict[tuple[str, str], list[tuple]] = defaultdict(list)
+    provisional_upgrade_target: dict[str, dict[str, list[tuple]]] = defaultdict(lambda: defaultdict(list))
+    provisional_upgrade_other: dict[str, dict[str, list[tuple]]] = defaultdict(lambda: defaultdict(list))
     missing_groups: dict[tuple[str, str], list[tuple]] = defaultdict(list)
     upgrade_target: dict[str, dict[str, list[tuple]]] = defaultdict(lambda: defaultdict(list))
     upgrade_other: dict[str, dict[str, list[tuple]]] = defaultdict(lambda: defaultdict(list))
@@ -444,37 +516,40 @@ def build_workday_backlog(state: dict, cache: dict, *, registry_path=None) -> li
         posting = rec["posting"]
         lhash = rec.get("listing_hash") or listing_hash(posting)
         needs_desc = pid not in cache or rec.get("enriched_listing_hash") != lhash
+        is_provisional = rec.get("title_source") == "sitemap"
+        has_own_detail = not needs_desc and rec.get("description_source") in {"cxs", "jsonld"}
         norm_title = normalize_workday_title(posting.get("title", ""))
         group_title = norm_title if norm_title else f"__id__:{pid}"
         ts_val = _rec_freshness_ts(rec)
-        if needs_desc:
+        if is_provisional and needs_desc:
+            provisional_missing_groups[(board.key, group_title)].append((attempts, ts_val, pid, board, posting, lhash))
+        elif is_provisional and not has_own_detail:
+            bucket = provisional_upgrade_other if posting.get("role_family") == "Other" else provisional_upgrade_target
+            bucket[board.key][group_title].append((attempts, ts_val, pid, board, posting, lhash, 0))
+        elif needs_desc:
             missing_groups[(board.key, group_title)].append((attempts, ts_val, pid, board, posting, lhash))
         elif _is_sibling_source(rec):
             bucket = upgrade_other if posting.get("role_family") == "Other" else upgrade_target
             bucket[board.key][group_title].append((attempts, ts_val, pid, board, posting, lhash, 0))
 
-    missing_target: dict[str, dict[str, list[tuple]]] = defaultdict(lambda: defaultdict(list))
-    missing_other: dict[str, dict[str, list[tuple]]] = defaultdict(lambda: defaultdict(list))
-    for (board_key, group_title), members in missing_groups.items():
-        members.sort(key=lambda entry: (entry[0], -entry[1], entry[2]))
-        attempts, _, pid, board, posting, lhash = members[0]
-        newest_ts = max(entry[1] for entry in members)
-        is_target = any(entry[4].get("role_family") != "Other" for entry in members)
-        sibling_count = len(members) - 1
-        bucket = missing_target if is_target else missing_other
-        bucket[board_key][group_title].append((attempts, newest_ts, pid, board, posting, lhash, sibling_count))
+    prov_missing_target, prov_missing_other = _split_grouped_missing(provisional_missing_groups)
+    missing_target, missing_other = _split_grouped_missing(missing_groups)
 
     ordered_tiers = (
-        _round_robin_by_title(missing_target),
-        _round_robin_by_title(missing_other),
-        _round_robin_by_title(upgrade_target),
-        _round_robin_by_title(upgrade_other),
+        (True, _round_robin_by_title(prov_missing_target)),
+        (True, _round_robin_by_title(prov_missing_other)),
+        (True, _round_robin_by_title(provisional_upgrade_target)),
+        (True, _round_robin_by_title(provisional_upgrade_other)),
+        (False, _round_robin_by_title(missing_target)),
+        (False, _round_robin_by_title(missing_other)),
+        (False, _round_robin_by_title(upgrade_target)),
+        (False, _round_robin_by_title(upgrade_other)),
     )
 
     backlog: list[dict] = []
     counts: dict[int, int] = defaultdict(int)
     total_bytes = 2  # JSON array brackets "[]"
-    for tier in ordered_tiers:
+    for is_provisional_tier, tier in ordered_tiers:
         for _, _, _, pid, board, posting, lhash, sibling_count in tier:
             if len(backlog) >= MAX_BACKLOG_ENTRIES:
                 return backlog
@@ -487,6 +562,8 @@ def build_workday_backlog(state: dict, cache: dict, *, registry_path=None) -> li
             entry: dict = {"id": pid, "url": url, "listing_hash": lhash}
             if sibling_count > 0:
                 entry["sibling_count"] = sibling_count
+            if is_provisional_tier:
+                entry["provisional"] = True
             encoded_len = len(json.dumps(entry, ensure_ascii=False, separators=(",", ":")).encode())
             if encoded_len > MAX_BACKLOG_ENTRY_BYTES:
                 continue
@@ -499,6 +576,37 @@ def build_workday_backlog(state: dict, cache: dict, *, registry_path=None) -> li
     return backlog
 
 
+def _apply_provisional_detail_fields(rec: dict, detail_fields: dict) -> str | None:
+    """Replace provisional sitemap fields on rec['posting'] with authoritative detail metadata."""
+    posting = rec["posting"]
+    changed = False
+    raw_title = detail_fields.get("title")
+    if isinstance(raw_title, str) and raw_title.strip():
+        real_title = raw_title.strip()
+        posting["title"] = real_title
+        terms = term_values(real_title)
+        posting["term_guess"] = terms[0] if len(terms) == 1 else None
+        posting["role_family"] = role(real_title)
+        rec.pop("title_source", None)
+        changed = True
+    raw_loc = detail_fields.get("location")
+    raw_country = detail_fields.get("country")
+    country = raw_country.strip() if isinstance(raw_country, str) else ""
+    if isinstance(raw_loc, str) and raw_loc.strip():
+        real_loc = raw_loc.strip()
+        posting["location"] = real_loc
+        posting["us_flag"] = geography([real_loc], country)
+        changed = True
+    elif country:
+        loc_list = [posting["location"]] if posting.get("location") else []
+        posting["us_flag"] = geography(loc_list, country)
+        changed = True
+    if changed:
+        rec["listing_hash"] = listing_hash(posting)
+    raw_start = detail_fields.get("start_date")
+    return raw_start if isinstance(raw_start, str) and raw_start.strip() else None
+
+
 def _cache_detail(
     rec: dict,
     cache: dict,
@@ -508,7 +616,12 @@ def _cache_detail(
     fetched_at: str,
     *,
     description_source: str | None = None,
+    detail_fields: dict | None = None,
 ) -> None:
+    if rec.get("title_source") == "sitemap" and detail_fields:
+        detail_start = _apply_provisional_detail_fields(rec, detail_fields)
+        if detail_start and not start_date:
+            start_date = detail_start
     if start_date:
         rec["posting"]["ats_published_at"] = start_date
         rec["detail_published_at"] = start_date
@@ -541,7 +654,23 @@ def _ingest_workday_details(postings, boards, cache, details) -> int:
             continue
         if detail["outcome"] == "ok":
             source = detail.get("source") if isinstance(detail.get("source"), str) else "cxs"
-            _cache_detail(rec, cache, pid, detail["text"], None, observed_at, description_source=source)
+            detail_fields = None
+            if rec.get("title_source") == "sitemap":
+                detail_fields = {
+                    k: detail[k]
+                    for k in ("title", "location", "country", "start_date")
+                    if k in detail and detail[k] is not None
+                }
+            _cache_detail(
+                rec,
+                cache,
+                pid,
+                detail["text"],
+                None,
+                observed_at,
+                description_source=source,
+                detail_fields=detail_fields,
+            )
             rec.pop("detail_attempts", None)
             rec.pop("last_detail_attempt_at", None)
             fetched += 1
@@ -673,7 +802,12 @@ async def enrich_state(
             )
             tagged_from_cache += 1
 
-        if not needs_desc and not is_unseen_incomplete:
+        needs_provisional = (
+            posting["ats"] == "workday"
+            and rec.get("title_source") == "sitemap"
+            and rec.get("description_source") not in {"cxs", "jsonld"}
+        )
+        if not needs_desc and not is_unseen_incomplete and not needs_provisional:
             continue
 
         ats = posting["ats"]
@@ -682,8 +816,9 @@ async def enrich_state(
         if ats in BATCH_ATS and needs_desc:
             batch_work[board_key].append((rec["first_seen_at"], pid, is_unseen_incomplete))
         elif ats not in BATCH_ATS:
-            prio_ts = rec["first_seen_at"] if needs_desc else (rec.get("detail_checked_at") or rec["last_seen_at"])
-            detail_work.append((prio_ts, pid, needs_desc, is_unseen_incomplete))
+            prio_ts = rec["first_seen_at"] if (needs_desc or needs_provisional) else (rec.get("detail_checked_at") or rec["last_seen_at"])
+            prio_rank = 0 if needs_provisional else 1
+            detail_work.append(((prio_rank, prio_ts), pid, needs_desc or needs_provisional, is_unseen_incomplete))
 
     # Build ordered request plan respecting DETAIL_BUDGET_PER_HOST and optional max_requests.
     host_used: dict[str, int] = defaultdict(int)
@@ -768,23 +903,28 @@ async def enrich_state(
                 try:
                     response = await network.request_response(method, url, body, statuses=statuses)
                 except PollError as error:
-                    return ("detail", pid, host, len(statuses), "error", str(error), None, needs_closure)
+                    return ("detail", pid, host, len(statuses), "error", str(error), None, None, needs_closure)
                 status = response.status_code
                 if status in (404, 410):
-                    return ("detail", pid, host, len(statuses), "gone", "", None, needs_closure)
+                    return ("detail", pid, host, len(statuses), "gone", "", None, None, needs_closure)
                 if status != 200:
-                    return ("detail", pid, host, len(statuses), "error", f"HTTP {status}", None, needs_closure)
+                    return ("detail", pid, host, len(statuses), "error", f"HTTP {status}", None, None, needs_closure)
                 try:
                     payload = response.json()
                 except ValueError:
-                    return ("detail", pid, host, len(statuses), "error", "invalid JSON", None, needs_closure)
+                    return ("detail", pid, host, len(statuses), "error", "invalid JSON", None, None, needs_closure)
                 outcome, text_or_err = parse_detail_response(board.ats, status, payload)
                 start_date = (
                     extract_workday_start_date(payload)
                     if board.ats == "workday" and outcome == "ok"
                     else None
                 )
-                return ("detail", pid, host, len(statuses), outcome, text_or_err, start_date, needs_closure)
+                detail_fields = (
+                    extract_workday_detail_fields(payload, observed_at=now_dt)
+                    if board.ats == "workday" and outcome == "ok"
+                    else None
+                )
+                return ("detail", pid, host, len(statuses), outcome, text_or_err, start_date, detail_fields, needs_closure)
 
             tasks = [
                 *(run_batch(board, board_key, pids) for board, board_key, pids in selected_batches),
@@ -815,7 +955,7 @@ async def enrich_state(
                     stats["fetched"] += 1
                     stats["tagged"] += 1
             else:
-                _, pid, host, req_count, outcome, payload_text, start_date, needs_closure = result
+                _, pid, host, req_count, outcome, payload_text, start_date, detail_fields, needs_closure = result
                 stats["requests"] += req_count
                 stats["requests_by_host"][host] += req_count
                 rec = postings_state[pid]
@@ -826,7 +966,15 @@ async def enrich_state(
                     else:
                         stats["errors"] += 1
                 elif outcome == "ok":
-                    _cache_detail(rec, out_cache, pid, payload_text, start_date, now_ts)
+                    _cache_detail(
+                        rec,
+                        out_cache,
+                        pid,
+                        payload_text,
+                        start_date,
+                        now_ts,
+                        detail_fields=detail_fields,
+                    )
                     stats["fetched"] += 1
                     stats["tagged"] += 1
                 else:

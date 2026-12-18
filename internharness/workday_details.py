@@ -190,21 +190,66 @@ def _is_job_posting_type(value: object) -> bool:
     return False
 
 
-def parse_workday_job_page_jsonld(status_code: int, html_body: str | None) -> tuple[str, str]:
-    """Extract a cleaned JobPosting description from a Workday public job page's JSON-LD."""
+def _extract_jsonld_metadata(obj: dict) -> dict:
+    fields: dict[str, str] = {}
+    raw_title = obj.get("title")
+    if isinstance(raw_title, str) and raw_title.strip():
+        fields["title"] = raw_title.strip()[:500]
+    raw_date = obj.get("datePosted")
+    if isinstance(raw_date, str) and raw_date.strip():
+        val = raw_date.strip()
+        cand = val[:10] if len(val) >= 10 else val
+        parsed_date = cand if timestamp(cand) == cand else timestamp(val)
+        if parsed_date:
+            fields["start_date"] = parsed_date
+    raw_loc = obj.get("jobLocation")
+    loc_items = raw_loc if isinstance(raw_loc, list) else ([raw_loc] if isinstance(raw_loc, dict) else [])
+    locations: list[str] = []
+    country = ""
+    for item in loc_items:
+        if not isinstance(item, dict):
+            continue
+        addr = item.get("address")
+        if isinstance(addr, dict):
+            parts = [
+                addr.get(k).strip()
+                for k in ("addressLocality", "addressRegion")
+                if isinstance(addr.get(k), str) and addr.get(k).strip()
+            ]
+            if parts:
+                locations.append(", ".join(parts))
+            raw_c = addr.get("addressCountry")
+            if isinstance(raw_c, dict):
+                raw_c = raw_c.get("name")
+            if isinstance(raw_c, str) and raw_c.strip() and not country:
+                country = raw_c.strip()[:64]
+        elif isinstance(addr, str) and addr.strip():
+            locations.append(addr.strip())
+    if locations:
+        joined = "; ".join(dict.fromkeys(locations))
+        fields["location"] = joined[:500]
+    if country:
+        fields["country"] = country
+    return fields
+
+
+def parse_workday_job_page_jsonld_detail(
+    status_code: int, html_body: str | None
+) -> tuple[str, str, dict]:
+    """Extract description and metadata from a Workday public job page's JSON-LD."""
     if status_code in (404, 410):
-        return "gone", ""
+        return "gone", "", {}
     if status_code != 200:
-        return "error", f"HTTP {status_code}"
+        return "error", f"HTTP {status_code}", {}
     if not isinstance(html_body, str) or not html_body.strip():
-        return "error", "empty Workday job page"
+        return "error", "empty Workday job page", {}
 
     extractor = _JSONLDExtractor()
     try:
         extractor.feed(html_body)
         extractor.close()
     except Exception:
-        return "error", "malformed Workday job page HTML"
+        return "error", "malformed Workday job page HTML", {}
 
     for raw_block in extractor.blocks:
         raw_block = raw_block.strip()
@@ -221,11 +266,17 @@ def parse_workday_job_page_jsonld(status_code: int, html_body: str | None) -> tu
             if isinstance(raw_desc, str) and raw_desc.strip():
                 text = html_to_text(raw_desc, max_chars=MAX_DESCRIPTION_CHARS)
                 if text:
-                    return "ok", text
+                    return "ok", text, _extract_jsonld_metadata(obj)
 
     if _WORKDAY_PAGE_GONE_RE.search(html_body):
-        return "gone", ""
-    return "error", "missing JobPosting JSON-LD description"
+        return "gone", "", {}
+    return "error", "missing JobPosting JSON-LD description", {}
+
+
+def parse_workday_job_page_jsonld(status_code: int, html_body: str | None) -> tuple[str, str]:
+    """Extract a cleaned JobPosting description from a Workday public job page's JSON-LD."""
+    outcome, text, _ = parse_workday_job_page_jsonld_detail(status_code, html_body)
+    return outcome, text
 
 
 def parse_retry_after(value: str | None, *, now_utc: datetime | None = None) -> float | None:
@@ -539,11 +590,36 @@ def valid_workday_details(details: object, board: str) -> bool:
             extra = detail.keys() - {"outcome", "listing_hash", "text"}
             if (
                 not {"outcome", "listing_hash", "text"}.issubset(detail)
-                or not extra.issubset({"start_date", "source"})
+                or not extra.issubset({"start_date", "source", "title", "location", "country"})
                 or not isinstance(detail["text"], str) or len(detail["text"]) > MAX_DESCRIPTION_CHARS
                 or _SURROGATE_RE.search(detail["text"])
                 or not _valid_legacy_start_date(detail.get("start_date"))
                 or ("source" in detail and not valid_description_source(detail["source"], board=board))
+                or (
+                    "title" in detail
+                    and (
+                        not isinstance(detail["title"], str)
+                        or not detail["title"].strip()
+                        or len(detail["title"]) > 500
+                        or bool(_SURROGATE_RE.search(detail["title"]))
+                    )
+                )
+                or (
+                    "location" in detail
+                    and (
+                        not isinstance(detail["location"], str)
+                        or len(detail["location"]) > 500
+                        or bool(_SURROGATE_RE.search(detail["location"]))
+                    )
+                )
+                or (
+                    "country" in detail
+                    and (
+                        not isinstance(detail["country"], str)
+                        or len(detail["country"]) > 64
+                        or bool(_SURROGATE_RE.search(detail["country"]))
+                    )
+                )
             ):
                 return False
         else:

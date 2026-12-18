@@ -120,9 +120,13 @@ def apply_poll(
             continue
         had_prior_success = bool(last_success)
         complete = bool(result.get("complete", True))
+        discovery_path = result.get("discovery_path")
+        from_sitemap = discovery_path == "sitemap"
         rows = result.get("postings", [])
         ids = {row["id"] for row in rows}
         prior.update(ats=ats, last_success_at=observed_at, last_result_ids=sorted(ids), complete=complete)
+        if isinstance(discovery_path, str) and discovery_path in {"sitemap", "list", "failed"}:
+            prior["discovery_path"] = discovery_path
         if advanced_boards is not None:
             advanced_boards.add(board)
         if complete:
@@ -176,11 +180,38 @@ def apply_poll(
                 }
                 if seed_published is not None:
                     rec["seed_published_at"] = seed_published
+                if from_sitemap:
+                    rec["title_source"] = "sitemap"
                 postings[pid] = rec
                 active[pid] = rec
             else:
                 rec = postings[pid]
                 reopened = bool(rec.get("closed_at"))
+                if from_sitemap:
+                    if reopened:
+                        rec.pop("detail_published_at", None)
+                        rec.pop("enriched_listing_hash", None)
+                        rec.pop("detail_attempts", None)
+                        rec.pop("last_detail_attempt_at", None)
+                        rec.pop("description_source", None)
+                        existing_posting = rec.get("posting")
+                        if not isinstance(existing_posting, dict) or rec.get("title_source") == "sitemap":
+                            rec["posting"] = row_copy
+                        elif row_copy.get("url"):
+                            existing_posting["url"] = row_copy["url"]
+                        rec["title_source"] = "sitemap"
+                        rec["listing_hash"] = listing_hash(rec["posting"])
+                    # Active postings already in state keep their real title, location, dates, and description.
+                    rec.update(
+                        last_seen_at=observed_at,
+                        missing_count=0,
+                        closed_at=None,
+                    )
+                    rec.setdefault("first_seen_exact", False)
+                    rec.setdefault("tags", {})
+                    rec.setdefault("tag_status", "pending")
+                    active[pid] = rec
+                    continue
                 detail_pub = rec.get("detail_published_at")
                 incoming_pub = row_copy.get("ats_published_at")
                 if reopened or (detail_pub and incoming_pub and incoming_pub[:10] > detail_pub[:10]):
@@ -190,6 +221,7 @@ def apply_poll(
                     row_copy["ats_published_at"] = detail_pub
                 elif incoming_pub is None and rec.get("seed_published_at"):
                     row_copy["ats_published_at"] = rec["seed_published_at"]
+                rec.pop("title_source", None)
                 lhash = listing_hash(row_copy)
                 if reopened or lhash != rec.get("listing_hash"):
                     rec.pop("detail_attempts", None)
