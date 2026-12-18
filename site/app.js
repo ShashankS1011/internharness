@@ -1,54 +1,68 @@
 import {
+  CATEGORIES,
   PAGE_SIZE,
-  PROFILE_STORAGE_KEY,
+  US_STATES,
+  WORK_MODE_LABELS,
   buildReportIssueUrl,
+  cleanPreferences,
   cloneDefaultFilters,
   countActiveFilters,
-  createTrackerStore,
   countNewToday,
+  countSheetFilters,
+  createTrackerStore,
   exportMyListCsv,
   exportTrackerJson,
   extractFilterOptions,
   extractTagChips,
   filterPostings,
   filtersToSearchParams,
-  formatDegree,
-  formatShortDate,
+  formatPostedAge,
   formatTerm,
   formatTimeAgo,
+  getAppliedIds,
   getFreshnessChip,
   getHiddenIds,
   getMyListItems,
   getPostingEligibility,
   getTrackerCounts,
   getUnverifiedReasons,
+  isNewToday,
+  loadPreferences,
   markPostingStatus,
   mergeTrackerEntries,
+  parseSearchQuery,
   parseTrackerImportJson,
-  preparePostings,
   preparePosting,
-  readAndBumpLastVisit,
+  preparePostings,
   safeHttpUrl,
+  savePreferences,
   searchParamsToState,
-  selectHighlights,
+  shouldShowOnboarding,
   splitBoardPostings,
   summarizeBoards,
   summarizeExclusions,
+  summarizePreferences,
   todayIsoDate,
   updateEntryAppliedDate,
 } from "./lib.js";
 
 const REPO = "arnoldokoye/internharness";
-const FEED_URL = "feed/v1.json";
+const FEED_URL = "feed/site_v1.json";
 const phone = window.matchMedia("(max-width: 640px)");
-const familyLabels = new Map([
-  ["CS", "Software"],
-  ["Data", "Data"],
-  ["AI/ML", "AI/ML"],
-  ["PM-tech", "Product"],
-  ["Quant", "Quant"],
-  ["Other", "Other"],
-]);
+
+const CATEGORY_BLURBS = {
+  Software: "SWE, backend, frontend, mobile, full stack",
+  Data: "Data science, analytics, data engineering, BI",
+  "AI/ML": "Machine learning, LLMs, computer vision, research",
+  Product: "PM, technical PM, UX & product design",
+  Quant: "Quantitative research, trading & dev",
+  "IT & Security": "Cloud, DevOps, SRE, cybersecurity, IT",
+  "Hardware & Embedded": "Embedded, firmware, EE, robotics, silicon",
+};
+
+const POPULAR_STATES = [
+  "CA", "NY", "WA", "TX", "MA", "IL", "VA", "NC", "PA", "GA", "CO", "NJ", "DC", "FL", "MI", "OH", "MD", "AZ", "MN", "OR",
+];
 
 function getSafeStorage() {
   try {
@@ -66,51 +80,50 @@ const state = {
   prepared: [],
   liveById: new Map(),
   filtered: [],
+  todayItems: [],
+  earlierItems: [],
   excluded: [],
   excludedCount: PAGE_SIZE,
   excludedOpen: false,
-  layout: "highlights",
-  boardStatus: "",
-  openBoardDetails: new Set(),
-  profile: { gradYear: "", major: "", visa: "" },
+  todayExpanded: false,
   visibleCount: PAGE_SIZE,
+  profile: cleanPreferences(),
+  preferencesCompleted: false,
+  justFinishedOnboarding: false,
   filters: cloneDefaultFilters(),
+  userChoseSort: false,
   view: "feed",
   myListTab: "active",
   showHiddenInFeed: false,
   tracker: {},
   storageOk: true,
-  previousVisitMs: null,
   feedLoaded: false,
   feedError: null,
+  onboardingOpen: false,
+  onboardingStep: 0,
+  onboardingDraft: cleanPreferences(),
+  onboardingReturnFocus: null,
+  statePickerQuery: "",
 };
 
 const els = {
   brandLink: document.getElementById("brand-link"),
   repoFooterLink: document.getElementById("repo-footer-link"),
+  editPrefsBtn: document.getElementById("edit-prefs-btn"),
+  prefsPillText: document.getElementById("prefs-pill-text"),
   navFeed: document.getElementById("nav-feed"),
   navMyList: document.getElementById("nav-mylist"),
   navMyListCount: document.getElementById("nav-mylist-count"),
-  feedMeta: document.getElementById("feed-meta"),
-  boardCount: document.getElementById("board-count"),
-  profileFields: {
-    gradYear: document.getElementById("profile-year"),
-    major: document.getElementById("profile-major"),
-    visa: document.getElementById("profile-visa"),
-  },
-  majorNote: document.getElementById("major-note"),
+  actionsMenu: document.getElementById("actions-menu"),
+  copyLinkBtn: document.getElementById("copy-link-btn"),
+  showHiddenWrap: document.getElementById("show-hidden-wrap"),
+  toggleShowHidden: document.getElementById("toggle-show-hidden"),
+  showHiddenText: document.getElementById("show-hidden-text"),
+  menuExportJson: document.getElementById("menu-export-json"),
+  menuExportCsv: document.getElementById("menu-export-csv"),
+  menuImportJson: document.getElementById("menu-import-json"),
   shortlistLink: document.getElementById("shortlist-link"),
-  boardWrap: document.getElementById("board-wrap"),
-  boardRows: document.getElementById("board-rows"),
-  boardStatus: document.getElementById("board-status"),
-  boardStatusWrap: document.getElementById("board-status-wrap"),
-  showHighlights: document.getElementById("show-highlights"),
-  showList: document.getElementById("show-list"),
-  excludedGroup: document.getElementById("excluded-group"),
-  excludedSummary: document.getElementById("excluded-summary"),
-  excludedContent: document.getElementById("excluded-content"),
-  excludedPostings: document.getElementById("excluded-postings"),
-  showMoreExcluded: document.getElementById("show-more-excluded"),
+
   storageWarning: document.getElementById("storage-warning"),
   errorBanner: document.getElementById("error-banner"),
   errorTitle: document.getElementById("error-title"),
@@ -118,37 +131,51 @@ const els = {
   retryBtn: document.getElementById("retry-btn"),
 
   feedView: document.getElementById("feed-view"),
+  boardCount: document.getElementById("board-count"),
   filterForm: document.getElementById("filter-form"),
   filterQ: document.getElementById("filter-q"),
+  feedMeta: document.getElementById("feed-meta"),
+  searchHint: document.getElementById("search-hint"),
+
+  quickRemote: document.getElementById("quick-remote"),
+  quickWeek: document.getElementById("quick-week"),
+  quickHideApplied: document.getElementById("quick-hide-applied"),
+  sortNewest: document.getElementById("sort-newest"),
+  sortBest: document.getElementById("sort-best"),
   toggleFiltersBtn: document.getElementById("toggle-filters-btn"),
   activeFilterBadge: document.getElementById("active-filter-badge"),
-  filterDrawer: document.getElementById("filter-drawer"),
-  filterRoles: document.getElementById("filter-roles"),
-  filterTerm: document.getElementById("filter-term"),
-  filterAts: document.getElementById("filter-ats"),
-  filterYear: document.getElementById("filter-year"),
-  filterDegree: document.getElementById("filter-degree"),
-  filterUs: document.getElementById("filter-us"),
-  filterNoCit: document.getElementById("filter-no-cit"),
-  filterNoSpon: document.getElementById("filter-no-spon"),
-  filterNew24h: document.getElementById("filter-new24h"),
-  filterSinceVisit: document.getElementById("filter-since-visit"),
-  filterOlder: document.getElementById("filter-older"),
-  sinceVisitText: document.getElementById("since-visit-text"),
-  sinceVisitLabel: document.getElementById("since-visit-label"),
-  resultsStatus: document.getElementById("results-status"),
-  showHiddenWrap: document.getElementById("show-hidden-wrap"),
-  toggleShowHidden: document.getElementById("toggle-show-hidden"),
-  showHiddenText: document.getElementById("show-hidden-text"),
-  copyLinkBtn: document.getElementById("copy-link-btn"),
   resetFiltersBtn: document.getElementById("reset-filters-btn"),
+
+  filterSheet: document.getElementById("more-filters-sheet"),
+  closeFiltersBtn: document.getElementById("close-filters-btn"),
+  sheetResetBtn: document.getElementById("sheet-reset-btn"),
+  filterPosted: document.getElementById("filter-posted"),
+  filterMode: document.getElementById("filter-mode"),
+  filterState: document.getElementById("filter-state"),
+  filterTerm: document.getElementById("filter-term"),
+  filterCategories: document.getElementById("filter-categories"),
+
+  resultsStatus: document.getElementById("results-status"),
+  todayStrip: document.getElementById("today-strip"),
+  todayCount: document.getElementById("today-count"),
+  todayToggleBtn: document.getElementById("today-toggle-btn"),
+  todayList: document.getElementById("today-list"),
   postingList: document.getElementById("posting-list"),
+
   emptyFeed: document.getElementById("empty-feed"),
   emptyFeedMsg: document.getElementById("empty-feed-msg"),
+  emptyOlderBtn: document.getElementById("empty-older-btn"),
   emptyResetBtn: document.getElementById("empty-reset-btn"),
   pagination: document.getElementById("pagination"),
   paginationInfo: document.getElementById("pagination-info"),
   showMoreBtn: document.getElementById("show-more-btn"),
+  showOlderBtn: document.getElementById("show-older-btn"),
+
+  excludedGroup: document.getElementById("excluded-group"),
+  excludedSummary: document.getElementById("excluded-summary"),
+  excludedContent: document.getElementById("excluded-content"),
+  excludedPostings: document.getElementById("excluded-postings"),
+  showMoreExcluded: document.getElementById("show-more-excluded"),
 
   myListView: document.getElementById("mylist-view"),
   subtabs: Array.from(document.querySelectorAll(".subtab")),
@@ -164,35 +191,50 @@ const els = {
   emptyMyList: document.getElementById("empty-mylist"),
   emptyMyListMsg: document.getElementById("empty-mylist-msg"),
   backToFeedBtn: document.getElementById("back-to-feed-btn"),
+
+  onboardingOverlay: document.getElementById("onboarding-overlay"),
+  onboardingDots: Array.from(document.querySelectorAll("#onboarding-dots .progress-dot")),
+  onboardingStepLabel: document.getElementById("onboarding-step-label"),
+  onboardingSkip: document.getElementById("onboarding-skip"),
+  onboardingTitle: document.getElementById("onboarding-title"),
+  onboardingSubtitle: document.getElementById("onboarding-subtitle"),
+  onboardingContent: document.getElementById("onboarding-content"),
+  onboardingBack: document.getElementById("onboarding-back"),
+  onboardingNext: document.getElementById("onboarding-next"),
 };
 
 function init() {
   els.repoFooterLink.href = `https://github.com/${REPO}`;
 
-  const loaded = trackerStore.load();
-  state.tracker = loaded.entries;
-  state.storageOk = loaded.storageOk;
+  const loadedTracker = trackerStore.load();
+  state.tracker = loadedTracker.entries;
+  state.storageOk = loadedTracker.storageOk;
 
-  const visit = readAndBumpLastVisit(storage, Date.now());
-  state.previousVisitMs = visit.previousVisitMs;
-  if (!visit.storageOk) state.storageOk = false;
+  const loadedPrefs = loadPreferences(storage);
+  state.profile = loadedPrefs.profile;
+  state.preferencesCompleted = loadedPrefs.completed;
+  if (!loadedPrefs.ok) state.storageOk = false;
 
-  loadProfile();
   updateStorageWarning();
-  configureSinceVisitControl();
+  updatePreferencesPill();
 
   const urlState = searchParamsToState(window.location.search);
   state.filters = urlState.filters;
   state.view = urlState.view;
-
-  if (countActiveFilters(state.filters) > 0) {
-    setFilterDrawerOpen(true);
+  if (state.filters.q && !new URLSearchParams(window.location.search).get("sort")) {
+    state.filters.sort = "best";
   }
 
+  renderCategorySheetChips();
   bindEvents();
   syncControlsFromFilters();
   updateTrackerCountsUI();
   renderViewVisibility();
+
+  if (shouldShowOnboarding(loadedPrefs, window.location.search)) {
+    openOnboarding(null);
+  }
+
   loadFeed();
 }
 
@@ -203,30 +245,31 @@ function updateStorageWarning(customMsg = "") {
     return;
   }
   if (!state.storageOk) {
-    els.storageWarning.textContent = "Local storage is unavailable — your changes will only last for this session.";
+    els.storageWarning.textContent = "Local storage is unavailable — your choices will last for this session only.";
     els.storageWarning.hidden = false;
   } else {
     els.storageWarning.hidden = true;
   }
 }
 
-function configureSinceVisitControl() {
-  if (Number.isFinite(state.previousVisitMs)) {
-    const ago = formatTimeAgo(new Date(state.previousVisitMs).toISOString());
-    els.filterSinceVisit.disabled = false;
-    els.sinceVisitText.textContent = "New since my last visit";
-    els.sinceVisitLabel.title = `Your last visit was ${ago}`;
-  } else {
-    els.filterSinceVisit.disabled = true;
-    els.filterSinceVisit.checked = false;
-    state.filters.sinceLastVisit = false;
-    els.sinceVisitText.textContent = "New since my last visit (first visit)";
-    els.sinceVisitLabel.title = "Available starting on your next visit.";
-  }
+function updatePreferencesPill() {
+  const summary = summarizePreferences(state.profile);
+  els.prefsPillText.textContent = summary;
+  els.editPrefsBtn.title = summary === "Edit preferences" ? "Set your internship preferences" : `Edit preferences (${summary})`;
 }
 
-function setFilterDrawerOpen(open) {
-  els.filterDrawer.classList.toggle("is-open", open);
+function hasAnyPreferences(profile = state.profile) {
+  return Boolean(
+    profile.categories.length > 0 ||
+    profile.gradYear ||
+    profile.degree ||
+    profile.visa ||
+    profile.where !== "anywhere"
+  );
+}
+
+function setFilterSheetOpen(open) {
+  els.filterSheet.hidden = !open;
   els.toggleFiltersBtn.setAttribute("aria-expanded", String(open));
 }
 
@@ -267,9 +310,12 @@ async function loadFeed() {
     state.feedError = null;
 
     populateDynamicFilterOptions();
-    updateFamilyCounts();
+    renderFeedMeta();
     syncControlsFromFilters();
     applyFiltersAndRender(true);
+    if (state.onboardingOpen) {
+      updateOnboardingNextLabel();
+    }
     if (state.view === "mylist") {
       renderMyList();
     }
@@ -277,12 +323,12 @@ async function loadFeed() {
     state.feedError = err && err.message ? err.message : "Network error while loading feed.";
     els.errorBanner.hidden = false;
     els.errorTitle.textContent = "Could not load the internship feed.";
-    els.errorDetail.textContent = `${state.feedError} Check that feed/v1.json is reachable and retry. Your saved list is still available in My list.`;
+    els.errorDetail.textContent = `${state.feedError} Check that ${FEED_URL} is reachable and retry. Your saved list is still available in My list.`;
     els.feedMeta.textContent = "Feed unavailable";
     els.resultsStatus.textContent = "Unable to display live postings.";
     state.feedLoaded = false;
+    els.todayStrip.hidden = true;
     els.postingList.replaceChildren();
-    els.boardWrap.hidden = true;
     els.excludedGroup.hidden = true;
     els.boardCount.textContent = "";
     els.pagination.hidden = true;
@@ -290,18 +336,8 @@ async function loadFeed() {
   }
 }
 
-function updateFamilyCounts() {
-  const { total, byFamily } = countNewToday(state.prepared);
-  for (const chip of els.filterRoles.querySelectorAll("[data-family]")) {
-    const family = chip.dataset.family;
-    const label = familyLabels.get(family) || family;
-    const count = byFamily.get(family);
-    chip.textContent = count ? `${label} · ${count.toLocaleString()} today` : label;
-  }
-  renderFeedMeta(total);
-}
-
-function renderFeedMeta(newToday) {
+function renderFeedMeta() {
+  const { total: newToday } = countNewToday(state.prepared);
   const generatedAt = state.meta?.generated_at;
   const boards = summarizeBoards(state.meta);
   els.feedMeta.replaceChildren(`${newToday.toLocaleString()} new today · `);
@@ -314,7 +350,7 @@ function renderFeedMeta(newToday) {
   } else {
     els.feedMeta.append("check time unavailable");
   }
-  els.feedMeta.append(" · company job boards");
+  els.feedMeta.append(" · US tech roles");
 
   els.boardCount.textContent = boards.total > 0
     ? ` Checked ${boards.ok.toLocaleString()} of ${boards.total.toLocaleString()} boards.`
@@ -322,91 +358,41 @@ function renderFeedMeta(newToday) {
   els.boardCount.title = boards.byAts.map(({ ats, ok, total }) => `${ats}: ${ok}/${total}`).join(", ");
 }
 
-function loadProfile() {
-  try {
-    const saved = JSON.parse(storage?.getItem(PROFILE_STORAGE_KEY) || "{}");
-    for (const [key, input] of Object.entries(els.profileFields)) {
-      const value = saved?.[key];
-      const valid = key === "gradYear"
-        ? typeof value === "string" && /^20\d{2}$/.test(value)
-        : [...input.options].some((option) => option.value === value);
-      if (valid) state.profile[key] = value;
-    }
-  } catch {
-    state.storageOk = false;
+function renderCategorySheetChips() {
+  const frag = document.createDocumentFragment();
+  for (const cat of CATEGORIES) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "category-chip";
+    btn.dataset.category = cat;
+    btn.setAttribute("aria-pressed", "false");
+    btn.textContent = cat;
+    frag.append(btn);
   }
-
-  const currentYear = new Date().getFullYear();
-  const years = new Set(Array.from({ length: 9 }, (_, index) => currentYear - 2 + index));
-  if (state.profile.gradYear) years.add(Number(state.profile.gradYear));
-  populateSelect(els.profileFields.gradYear, "Any year", [...years].sort((a, b) => a - b)
-    .map((year) => ({ value: String(year), label: String(year) })));
-  for (const [key, input] of Object.entries(els.profileFields)) input.value = state.profile[key];
-  els.majorNote.hidden = !state.profile.major;
-}
-
-function saveProfile() {
-  for (const [key, input] of Object.entries(els.profileFields)) state.profile[key] = input.value;
-  els.majorNote.hidden = !state.profile.major;
-  try {
-    storage?.setItem(PROFILE_STORAGE_KEY, JSON.stringify(state.profile));
-  } catch {
-    state.storageOk = false;
-    updateStorageWarning();
-  }
-  applyFiltersAndRender(true);
+  els.filterCategories.replaceChildren(frag);
 }
 
 function populateDynamicFilterOptions() {
   const opts = extractFilterOptions(state.prepared);
 
-  // Merge URL-requested role values so shared links don't lose selections.
-  const allRoles = new Set([...familyLabels.keys(), ...opts.roles, ...state.filters.roles]);
-  const roleFrag = document.createDocumentFragment();
-  for (const role of allRoles) {
-    const chip = document.createElement("button");
-    chip.type = "button";
-    chip.className = "role-pill";
-    chip.dataset.family = role;
-    roleFrag.append(chip);
-  }
-  els.filterRoles.replaceChildren(roleFrag);
+  const allStates = Array.from(new Set([
+    ...opts.states,
+    ...(state.filters.state ? [state.filters.state] : []),
+  ])).sort((a, b) => (US_STATES[a] || a).localeCompare(US_STATES[b] || b));
+  populateSelect(
+    els.filterState,
+    "All US states",
+    allStates.map((code) => ({ value: code, label: `${US_STATES[code] || code} (${code})` }))
+  );
 
-  // Terms
-  const allTerms = Array.from(new Set([...opts.terms, ...(state.filters.term ? [state.filters.term] : [])])).sort();
+  const allTerms = Array.from(new Set([
+    ...opts.terms,
+    ...(state.filters.term ? [state.filters.term] : []),
+  ])).sort();
   populateSelect(
     els.filterTerm,
     "All terms",
     allTerms.map((t) => ({ value: t, label: formatTerm(t) }))
-  );
-
-  // ATS
-  const allAts = Array.from(new Set([...opts.atsList, ...(state.filters.ats ? [state.filters.ats] : [])])).sort();
-  populateSelect(
-    els.filterAts,
-    "All boards",
-    allAts.map((a) => ({ value: a, label: a }))
-  );
-
-  // Preserve saved and shared years alongside feed years and upcoming classes.
-  const yearSet = new Set([...els.profileFields.gradYear.options].map((option) => Number(option.value)).filter(Boolean));
-  for (const year of opts.classYears) yearSet.add(year);
-  if (state.filters.classYear && Number.isFinite(Number(state.filters.classYear))) {
-    yearSet.add(Number(state.filters.classYear));
-  }
-  const sortedYears = Array.from(yearSet).sort((a, b) => a - b);
-  populateSelect(
-    els.filterYear,
-    "Any grad year",
-    sortedYears.map((y) => ({ value: String(y), label: `Class of ${y}` }))
-  );
-
-  // Degrees
-  const degSet = new Set([...opts.degrees, ...(state.filters.degree ? [state.filters.degree] : [])]);
-  populateSelect(
-    els.filterDegree,
-    "Any degree",
-    Array.from(degSet).map((d) => ({ value: d, label: formatDegree(d) }))
   );
 }
 
@@ -427,70 +413,73 @@ function populateSelect(selectEl, defaultLabel, items) {
 
 function syncControlsFromFilters() {
   els.filterQ.value = state.filters.q;
+  els.filterPosted.value = state.filters.postedWithin || (state.filters.includeOlder ? "120" : "");
+  els.filterMode.value = state.filters.workMode;
+  els.filterState.value = state.filters.state;
   els.filterTerm.value = state.filters.term;
-  els.filterAts.value = state.filters.ats;
-  els.filterYear.value = state.filters.classYear;
-  els.filterDegree.value = state.filters.degree;
-  els.filterUs.checked = state.filters.usOnly;
-  els.filterNoCit.checked = state.filters.hideCitizenOnly;
-  els.filterNoSpon.checked = state.filters.hideNoSponsorship;
-  els.filterNew24h.checked = state.filters.new24h;
-  els.filterSinceVisit.checked = state.filters.sinceLastVisit && !els.filterSinceVisit.disabled;
-  els.filterOlder.checked = state.filters.includeOlder;
 
-  for (const chip of els.filterRoles.querySelectorAll("[data-family]")) {
-    chip.setAttribute("aria-pressed", String(state.filters.roles.includes(chip.dataset.family)));
+  els.quickRemote.setAttribute("aria-pressed", String(state.filters.workMode === "remote"));
+  els.quickWeek.setAttribute("aria-pressed", String(Boolean(state.filters.thisWeek || state.filters.postedWithin === "7")));
+  els.quickHideApplied.setAttribute("aria-pressed", String(Boolean(state.filters.hideApplied)));
+
+  const isBest = state.filters.sort === "best";
+  els.sortNewest.setAttribute("aria-pressed", String(!isBest));
+  els.sortBest.setAttribute("aria-pressed", String(isBest));
+
+  for (const chip of els.filterCategories.querySelectorAll("[data-category]")) {
+    chip.setAttribute("aria-pressed", String(state.filters.categories.includes(chip.dataset.category)));
   }
 
-  const activeCount = countActiveFilters(state.filters);
-  els.resetFiltersBtn.hidden = activeCount === 0;
-  els.activeFilterBadge.hidden = activeCount === 0;
-  els.activeFilterBadge.textContent = String(activeCount);
+  const sheetCount = countSheetFilters(state.filters);
+  els.activeFilterBadge.hidden = sheetCount === 0;
+  els.activeFilterBadge.textContent = String(sheetCount);
+
+  const totalActive = countActiveFilters(state.filters);
+  els.resetFiltersBtn.hidden = totalActive === 0;
 }
 
-function readFiltersFromControls() {
-  const checkedRoles = [];
-  for (const chip of els.filterRoles.querySelectorAll('[aria-pressed="true"]')) {
-    checkedRoles.push(chip.dataset.family);
-  }
-  state.filters = {
-    q: els.filterQ.value.trim(),
-    roles: checkedRoles,
-    term: els.filterTerm.value,
-    usOnly: els.filterUs.checked,
-    ats: els.filterAts.value,
-    hideCitizenOnly: els.filterNoCit.checked,
-    hideNoSponsorship: els.filterNoSpon.checked,
-    classYear: els.filterYear.value,
-    degree: els.filterDegree.value,
-    new24h: els.filterNew24h.checked,
-    sinceLastVisit: els.filterSinceVisit.checked && !els.filterSinceVisit.disabled,
-    includeOlder: els.filterOlder.checked,
-  };
-  const activeCount = countActiveFilters(state.filters);
-  els.resetFiltersBtn.hidden = activeCount === 0;
-  els.activeFilterBadge.hidden = activeCount === 0;
-  els.activeFilterBadge.textContent = String(activeCount);
-}
-
-function applyFiltersAndRender(resetPage = true) {
-  if (!state.feedLoaded) return;
+function computeBoardResults(profile = state.profile, filters = state.filters) {
   const hiddenIds = getHiddenIds(state.tracker);
+  const appliedIds = getAppliedIds(state.tracker);
   const matched = filterPostings(state.prepared, {
-    ...state.filters,
+    ...filters,
     classYear: "",
     degree: "",
     hideCitizenOnly: false,
     hideNoSponsorship: false,
   }, {
     nowMs: Date.now(),
-    lastVisitMs: state.previousVisitMs,
     hiddenIds,
+    appliedIds,
     includeHidden: state.showHiddenInFeed,
+    profile,
   });
-  const { visible, excluded } = splitBoardPostings(
-    matched, state.tracker, state.layout === "list" ? state.boardStatus : "", state.profile, state.filters
-  );
+  return splitBoardPostings(matched, state.tracker, "", profile, filters);
+}
+
+function countOlderAvailable() {
+  if (state.filters.includeOlder || state.filters.postedWithin === "120" || state.filters.thisWeek) {
+    return 0;
+  }
+  const olderFilters = { ...state.filters, includeOlder: true, postedWithin: "120" };
+  const olderVisible = computeBoardResults(state.profile, olderFilters).visible.length;
+  return Math.max(0, olderVisible - state.filtered.length);
+}
+
+function applyFiltersAndRender(resetPage = true) {
+  if (!state.feedLoaded) return;
+  const nowMs = Date.now();
+  const parsedQuery = parseSearchQuery(state.filters.q);
+
+  if (parsedQuery.hint) {
+    els.searchHint.textContent = parsedQuery.hint;
+    els.searchHint.hidden = false;
+  } else {
+    els.searchHint.hidden = true;
+    els.searchHint.textContent = "";
+  }
+
+  const { visible, excluded } = computeBoardResults(state.profile, state.filters);
   state.filtered = visible;
   state.excluded = excluded;
 
@@ -498,28 +487,72 @@ function applyFiltersAndRender(resetPage = true) {
     state.visibleCount = PAGE_SIZE;
     state.excludedCount = PAGE_SIZE;
     state.excludedOpen = false;
-    state.openBoardDetails.clear();
+    state.todayExpanded = false;
   }
 
-  const list = state.layout === "list";
-  els.postingList.hidden = list;
-  els.boardWrap.hidden = !list || visible.length === 0;
-  if (list) {
-    els.postingList.replaceChildren();
-    renderBoardRows(0, Math.min(state.visibleCount, visible.length), true);
+  // Split today's postings into the "Posted today" strip when sorting newest-first.
+  const useTodayStrip = state.filters.sort !== "best";
+  if (useTodayStrip) {
+    const today = [];
+    const earlier = [];
+    for (const item of visible) {
+      if (isNewToday(item.posting, nowMs)) today.push(item);
+      else earlier.push(item);
+    }
+    state.todayItems = today;
+    state.earlierItems = earlier;
   } else {
-    els.boardRows.replaceChildren();
-    const highlights = selectHighlights(visible, state.filters.roles, phone.matches ? 1 : 3);
-    els.postingList.replaceChildren(...highlights.map((item) => createFeedCard(item)));
+    state.todayItems = [];
+    state.earlierItems = visible;
   }
+
+  renderTodayStrip(nowMs);
+  renderEarlierGrid(nowMs);
   renderExcluded();
   updateFeedStatusAndPagination();
+}
+
+function renderTodayStrip(nowMs) {
+  const today = state.todayItems;
+  if (today.length === 0) {
+    els.todayStrip.hidden = true;
+    els.todayList.replaceChildren();
+    return;
+  }
+  els.todayStrip.hidden = false;
+  els.todayCount.textContent = `${today.length.toLocaleString()} ${today.length === 1 ? "role" : "roles"}`;
+  const collapsedLimit = phone.matches ? 2 : 6;
+  const limit = state.todayExpanded ? today.length : Math.min(collapsedLimit, today.length);
+
+  if (today.length > collapsedLimit) {
+    els.todayToggleBtn.hidden = false;
+    els.todayToggleBtn.textContent = state.todayExpanded
+      ? "Show fewer"
+      : `Show all ${today.length.toLocaleString()} posted today`;
+  } else {
+    els.todayToggleBtn.hidden = true;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < limit; i++) {
+    frag.append(createFeedCard(today[i], nowMs));
+  }
+  els.todayList.replaceChildren(frag);
+}
+
+function renderEarlierGrid(nowMs) {
+  const list = state.earlierItems;
+  const shown = Math.min(state.visibleCount, list.length);
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < shown; i++) {
+    frag.append(createFeedCard(list[i], nowMs));
+  }
+  els.postingList.replaceChildren(frag);
 }
 
 function updateFeedStatusAndPagination() {
   const total = state.prepared.length;
   const matched = state.filtered.length;
-  const shown = Math.min(state.visibleCount, matched);
   const hiddenCount = getTrackerCounts(state.tracker).hidden;
 
   if (hiddenCount > 0) {
@@ -531,48 +564,76 @@ function updateFeedStatusAndPagination() {
     state.showHiddenInFeed = false;
   }
 
-  if (matched === 0) {
-    els.resultsStatus.textContent = `0 of ${total.toLocaleString()} postings`;
-    els.emptyFeed.hidden = false;
-    els.emptyFeedMsg.textContent =
-      total === 0 ? "No open postings in the feed right now." : "No postings match your current filters.";
-    if (state.excluded.length) els.emptyFeedMsg.textContent = "No matching roles meet your eligibility settings.";
-    els.emptyResetBtn.hidden = countActiveFilters(state.filters) === 0 && !(state.layout === "list" && state.boardStatus);
-    els.pagination.hidden = true;
-  } else {
-    const noHighlights = state.layout === "highlights" && !els.postingList.childElementCount;
-    els.emptyFeed.hidden = !noHighlights;
-    if (noHighlights) {
-      els.emptyFeedMsg.textContent = "No highlights match your filters. Open List to see matching postings.";
-      els.emptyResetBtn.hidden = countActiveFilters(state.filters) === 0;
-    }
-    els.resultsStatus.textContent =
-      matched === total
-        ? `${matched.toLocaleString()} open postings`
-        : `${matched.toLocaleString()} of ${total.toLocaleString()} postings match`;
+  const personalized = state.justFinishedOnboarding || hasAnyPreferences(state.profile);
+  const canExtendOlder = !state.filters.includeOlder && state.filters.postedWithin !== "120" && !state.filters.thisWeek;
+  const olderExtra = canExtendOlder ? countOlderAvailable() : 0;
 
-    if (state.layout === "list" && shown < matched) {
-      const remaining = matched - shown;
-      const nextStep = Math.min(PAGE_SIZE, remaining);
-      els.pagination.hidden = false;
-      els.paginationInfo.textContent = `Showing ${shown.toLocaleString()} of ${matched.toLocaleString()} matching postings`;
-      els.showMoreBtn.textContent = `Show ${nextStep} more`;
+  if (matched === 0) {
+    els.resultsStatus.textContent = personalized
+      ? "Showing 0 roles for you"
+      : `0 of ${total.toLocaleString()} roles match`;
+    els.emptyFeed.hidden = false;
+    if (state.excluded.length > 0) {
+      els.emptyFeedMsg.textContent = "No matching roles meet your work authorization or class settings.";
+    } else if (total === 0) {
+      els.emptyFeedMsg.textContent = "No open US tech postings in the feed right now.";
     } else {
-      els.pagination.hidden = true;
+      els.emptyFeedMsg.textContent = "No postings match your current search and filters.";
     }
+    els.emptyOlderBtn.hidden = !(canExtendOlder && olderExtra > 0);
+    if (olderExtra > 0) {
+      els.emptyOlderBtn.textContent = `Show ${olderExtra.toLocaleString()} older roles (up to 120 days)`;
+    }
+    els.emptyResetBtn.hidden = countActiveFilters(state.filters) === 0;
+    els.pagination.hidden = true;
+    return;
+  }
+
+  els.emptyFeed.hidden = true;
+  if (personalized && countActiveFilters(state.filters) === 0) {
+    els.resultsStatus.textContent = `Showing ${matched.toLocaleString()} ${matched === 1 ? "role" : "roles"} for you`;
+  } else if (matched === total) {
+    els.resultsStatus.textContent = `${matched.toLocaleString()} open US tech roles`;
+  } else {
+    els.resultsStatus.textContent = `Showing ${matched.toLocaleString()} of ${total.toLocaleString()} roles`;
+  }
+
+  const shownEarlier = Math.min(state.visibleCount, state.earlierItems.length);
+  const remaining = state.earlierItems.length - shownEarlier;
+  const showMoreVisible = remaining > 0;
+  const showOlderVisible = canExtendOlder;
+
+  if (showMoreVisible || showOlderVisible) {
+    els.pagination.hidden = false;
+    const totalShown = state.todayItems.length + shownEarlier;
+    els.paginationInfo.textContent = showMoreVisible
+      ? `Showing ${totalShown.toLocaleString()} of ${matched.toLocaleString()} roles`
+      : `Showing all ${matched.toLocaleString()} roles from the last ${state.filters.postedWithin || 45} days`;
+    els.showMoreBtn.hidden = !showMoreVisible;
+    if (showMoreVisible) {
+      els.showMoreBtn.textContent = `Show ${Math.min(PAGE_SIZE, remaining)} more`;
+    }
+    els.showOlderBtn.hidden = !showOlderVisible;
+    if (showOlderVisible) {
+      els.showOlderBtn.textContent = olderExtra > 0
+        ? `Show ${olderExtra.toLocaleString()} older roles (up to 120 days)`
+        : "Show older roles (up to 120 days)";
+    }
+  } else {
+    els.pagination.hidden = true;
   }
 }
 
-function createFeedCard({ posting, eligibility }, inBoardDetail = false) {
+function createFeedCard({ posting, eligibility }, nowMs = Date.now()) {
   return createPostingListItem({
+    posting,
     row: posting.raw,
     entry: state.tracker[posting.id] || null,
     unverifiedReasons: getUnverifiedReasons(posting, state.filters, state.profile),
     eligibility,
     closed: false,
     inMyList: false,
-    inBoardDetail,
-    nowMs: Date.now(),
+    nowMs,
   });
 }
 
@@ -582,7 +643,8 @@ function renderExcluded() {
   els.excludedSummary.textContent = count ? `${count.toLocaleString()} hidden · ${summarizeExclusions(state.excluded)}` : "";
   els.excludedSummary.setAttribute("aria-expanded", String(state.excludedOpen));
   els.excludedContent.hidden = !state.excludedOpen;
-  const cards = state.excludedOpen ? state.excluded.slice(0, state.excludedCount).map((item) => createFeedCard(item)) : [];
+  const nowMs = Date.now();
+  const cards = state.excludedOpen ? state.excluded.slice(0, state.excludedCount).map((item) => createFeedCard(item, nowMs)) : [];
   els.excludedPostings.replaceChildren(...cards);
   els.showMoreExcluded.hidden = count <= state.excludedCount;
 }
@@ -635,75 +697,7 @@ function createEligibilityLine(row, eligibility) {
   return line;
 }
 
-function renderBoardRows(start, end, replace) {
-  const rows = document.createDocumentFragment();
-  for (const item of state.filtered.slice(start, end)) {
-    const { posting, eligibility } = item;
-    const row = posting.raw;
-    const tr = document.createElement("tr");
-    tr.dataset.id = row.id;
-    const company = tr.insertCell();
-    company.textContent = row.company || "Unknown company";
-    const role = tr.insertCell();
-    const toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.className = "board-details-toggle";
-    toggle.textContent = row.title || "Untitled role";
-    toggle.setAttribute("aria-expanded", "false");
-    role.append(toggle);
-    const status = state.tracker[row.id]?.status;
-    if (status === "saved" || status === "applied") {
-      const badge = document.createElement("span");
-      badge.className = "meta-badge";
-      badge.textContent = status === "saved" ? "Saved" : "Applied";
-      role.append(" ", badge);
-    }
-    tr.insertCell().textContent = row.location || "Not specified";
-    const age = tr.insertCell();
-    age.className = "board-time";
-    if (Number.isFinite(posting.sortMs)) {
-      const time = document.createElement("time");
-      time.dateTime = new Date(posting.sortMs).toISOString();
-      time.textContent = formatTimeAgo(time.dateTime);
-      time.title = Number.isFinite(posting.publishedMs) ? "Posting age" : "Time since first seen";
-      age.append(time);
-    } else {
-      age.textContent = "Unknown";
-    }
-    const eligibilityCell = tr.insertCell();
-    if (eligibility) {
-      const chip = document.createElement("span");
-      chip.className = `eligibility-chip eligibility--${eligibility.tone}`;
-      chip.textContent = eligibility.label;
-      eligibilityCell.append(chip);
-    }
-    tr.insertCell().append(createPostingLink(row, eligibility));
-
-    const details = document.createElement("tr");
-    details.className = "board-details";
-    details.id = `board-details-${start++}`;
-    details.hidden = true;
-    const detailCell = details.insertCell();
-    detailCell.colSpan = 6;
-    toggle.setAttribute("aria-controls", details.id);
-    function setDetailsOpen(open) {
-      if (open && !detailCell.hasChildNodes()) detailCell.append(createFeedCard(item, true).firstElementChild);
-      details.hidden = !open;
-      toggle.setAttribute("aria-expanded", String(open));
-    }
-    setDetailsOpen(state.openBoardDetails.has(row.id));
-    toggle.addEventListener("click", () => {
-      if (details.hidden) state.openBoardDetails.add(row.id);
-      else state.openBoardDetails.delete(row.id);
-      setDetailsOpen(state.openBoardDetails.has(row.id));
-    });
-    rows.append(tr, details);
-  }
-  if (replace) els.boardRows.replaceChildren(rows);
-  else els.boardRows.append(rows);
-}
-
-function createPostingListItem({ row, entry, unverifiedReasons, eligibility, closed, inMyList, inBoardDetail, nowMs }) {
+function createPostingListItem({ posting, row, entry, unverifiedReasons, eligibility, closed, inMyList, nowMs }) {
   const li = document.createElement("li");
   const article = document.createElement("article");
   article.className = "posting-card";
@@ -712,7 +706,6 @@ function createPostingListItem({ row, entry, unverifiedReasons, eligibility, clo
   }
   article.dataset.id = row.id;
 
-  // Top row: company + title + apply link
   const top = document.createElement("div");
   top.className = "posting-top";
 
@@ -731,6 +724,13 @@ function createPostingListItem({ row, entry, unverifiedReasons, eligibility, clo
   initial.textContent = Array.from(companySpan.textContent)[0].toUpperCase();
   companyRow.append(initial, companySpan);
 
+  if (!closed && posting && isNewToday(posting, nowMs)) {
+    const badge = document.createElement("span");
+    badge.className = "new-today-badge";
+    badge.textContent = "New today";
+    companyRow.append(badge);
+  }
+
   if (closed) {
     const closedBadge = document.createElement("span");
     closedBadge.className = "closed-badge";
@@ -739,16 +739,14 @@ function createPostingListItem({ row, entry, unverifiedReasons, eligibility, clo
     companyRow.append(closedBadge);
   }
 
-  const titleEl = document.createElement("h2");
+  const titleEl = document.createElement("h3");
   titleEl.className = "posting-title";
   titleEl.textContent = row.title || "Untitled role";
 
   heading.append(companyRow, titleEl);
   top.append(heading);
-
   article.append(top);
 
-  // Meta row: location, role, ats, first seen, ats posted date
   const meta = document.createElement("div");
   meta.className = "posting-meta";
 
@@ -759,45 +757,32 @@ function createPostingListItem({ row, entry, unverifiedReasons, eligibility, clo
     meta.append(loc);
   }
 
-  if (row.role_family) {
-    const roleBadge = document.createElement("span");
-    roleBadge.className = "meta-badge";
-    roleBadge.textContent = row.role_family;
-    meta.append(roleBadge);
+  const category = row.category || posting?.category || row.role_family;
+  if (category) {
+    const catBadge = document.createElement("span");
+    catBadge.className = "meta-badge";
+    catBadge.textContent = category;
+    meta.append(catBadge);
   }
 
-  if (row.ats) {
-    const atsBadge = document.createElement("span");
-    atsBadge.className = "meta-badge";
-    atsBadge.textContent = row.ats;
-    meta.append(atsBadge);
+  if (posting?.workMode && WORK_MODE_LABELS[posting.workMode]) {
+    const modeBadge = document.createElement("span");
+    modeBadge.className = "meta-badge";
+    modeBadge.textContent = WORK_MODE_LABELS[posting.workMode];
+    meta.append(modeBadge);
   }
 
-  if (row.first_seen_exact === true && row.first_seen_at) {
-    const seenWrap = document.createElement("span");
-    seenWrap.className = "meta-item";
-    seenWrap.append("First seen ");
-    const seenTime = document.createElement("time");
-    seenTime.dateTime = row.first_seen_at;
-    seenTime.title = `First seen ${row.first_seen_at}`;
-    seenTime.textContent = formatTimeAgo(row.first_seen_at, nowMs);
-    seenWrap.append(seenTime);
-    meta.append(seenWrap);
-  }
-
-  if (row.ats_published_at) {
-    const formattedPub = formatShortDate(row.ats_published_at);
-    if (formattedPub) {
-      const pubWrap = document.createElement("span");
-      pubWrap.className = "meta-item";
-      pubWrap.append("Posted ");
-      const pubTime = document.createElement("time");
-      pubTime.dateTime = row.ats_published_at;
-      pubTime.title = `ATS posted date: ${row.ats_published_at}`;
-      pubTime.textContent = formattedPub;
-      pubWrap.append(pubTime);
-      meta.append(pubWrap);
+  const postedAge = formatPostedAge(posting || row, nowMs);
+  if (postedAge) {
+    const ageWrap = document.createElement("span");
+    ageWrap.className = "meta-item";
+    const time = document.createElement("time");
+    if (Number.isFinite(posting?.sortMs)) {
+      time.dateTime = new Date(posting.sortMs).toISOString();
     }
+    time.textContent = postedAge;
+    ageWrap.append(time);
+    meta.append(ageWrap);
   }
 
   article.append(meta);
@@ -809,8 +794,7 @@ function createPostingListItem({ row, entry, unverifiedReasons, eligibility, clo
   moreSummary.textContent = "Posting details";
   more.append(moreSummary);
 
-  // Freshness + tag chips + expandable evidence panel
-  const freshnessChip = getFreshnessChip(row, nowMs);
+  const freshnessChip = getFreshnessChip(posting || row, nowMs);
   const chips = extractTagChips(row);
   const showPending = row.tag_status === "pending" && chips.length === 0;
   const hasUnverified = unverifiedReasons && unverifiedReasons.length > 0;
@@ -838,7 +822,7 @@ function createPostingListItem({ row, entry, unverifiedReasons, eligibility, clo
       unvBtn.setAttribute("aria-expanded", "false");
       const reasonList = unverifiedReasons.join(", ");
       unvBtn.textContent = "Unverified";
-      unvBtn.title = `Unverified for active filters: ${reasonList}`;
+      unvBtn.title = `Unverified for your preferences: ${reasonList}`;
       unvBtn.addEventListener("click", () => {
         toggleEvidencePanel(chipsRow, evidenceBox, unvBtn, "__unverified__", () => {
           const head = document.createElement("div");
@@ -931,7 +915,6 @@ function createPostingListItem({ row, entry, unverifiedReasons, eligibility, clo
     more.append(chipsRow, evidenceBox);
   }
 
-  // Footer actions: Save, Applied (with date), Hide, Report wrong tag
   const actions = document.createElement("div");
   actions.className = "posting-actions";
 
@@ -1003,13 +986,281 @@ function createPostingListItem({ row, entry, unverifiedReasons, eligibility, clo
   reportLink.textContent = "Report wrong tag";
 
   more.append(reportLink);
-  if (!inBoardDetail) actions.append(createPostingLink(row, eligibility, closed));
-  actions.append(trackerBtns);
+  actions.append(createPostingLink(row, eligibility, closed), trackerBtns);
   article.append(actions, more);
 
   li.append(article);
   return li;
 }
+
+/* --- Onboarding (4-step interactive flow) --- */
+
+function openOnboarding(triggerEl) {
+  state.onboardingOpen = true;
+  state.onboardingStep = 0;
+  state.onboardingDraft = cleanPreferences(state.profile);
+  state.onboardingReturnFocus = triggerEl || els.editPrefsBtn;
+  state.statePickerQuery = "";
+  els.onboardingOverlay.hidden = false;
+  document.body.classList.add("modal-open");
+  renderOnboardingStep();
+}
+
+function closeOnboarding({ save = false, skip = false } = {}) {
+  if (save) {
+    state.profile = cleanPreferences(state.onboardingDraft);
+    state.preferencesCompleted = true;
+    state.justFinishedOnboarding = true;
+    if (!savePreferences(storage, state.profile, { completed: true })) {
+      state.storageOk = false;
+      updateStorageWarning();
+    }
+  } else if (skip) {
+    state.preferencesCompleted = true;
+    if (!savePreferences(storage, state.profile, { completed: true })) {
+      state.storageOk = false;
+      updateStorageWarning();
+    }
+  }
+  state.onboardingOpen = false;
+  els.onboardingOverlay.hidden = true;
+  document.body.classList.remove("modal-open");
+  updatePreferencesPill();
+  if (state.feedLoaded) {
+    applyFiltersAndRender(true);
+  }
+  if (state.onboardingReturnFocus && typeof state.onboardingReturnFocus.focus === "function") {
+    state.onboardingReturnFocus.focus();
+  }
+}
+
+function updateOnboardingNextLabel() {
+  if (state.onboardingStep < 3) {
+    els.onboardingNext.textContent = "Next";
+    return;
+  }
+  if (state.feedLoaded) {
+    const previewCount = computeBoardResults(state.onboardingDraft, state.filters).visible.length;
+    els.onboardingNext.textContent = `Show ${previewCount.toLocaleString()} ${previewCount === 1 ? "role" : "roles"} for you`;
+  } else {
+    els.onboardingNext.textContent = "Show my roles";
+  }
+}
+
+function renderOnboardingStep() {
+  const step = state.onboardingStep;
+  els.onboardingStepLabel.textContent = `Step ${step + 1} of 4`;
+  els.onboardingBack.hidden = step === 0;
+  for (let i = 0; i < els.onboardingDots.length; i++) {
+    const dot = els.onboardingDots[i];
+    dot.classList.toggle("is-active", i === step);
+    dot.classList.toggle("is-done", i < step);
+    if (i === step) dot.setAttribute("aria-current", "step");
+    else dot.removeAttribute("aria-current");
+  }
+
+  const draft = state.onboardingDraft;
+  const content = els.onboardingContent;
+  content.replaceChildren();
+
+  if (step === 0) {
+    els.onboardingTitle.textContent = "What roles are you looking for?";
+    els.onboardingSubtitle.textContent = "Pick as many as you want, or leave blank to see all US tech internships.";
+    const grid = document.createElement("div");
+    grid.className = "ob-role-grid";
+    for (const cat of CATEGORIES) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ob-chip-card";
+      const active = draft.categories.includes(cat);
+      btn.setAttribute("aria-pressed", String(active));
+      const strong = document.createElement("strong");
+      strong.textContent = cat;
+      const sub = document.createElement("span");
+      sub.textContent = CATEGORY_BLURBS[cat] || "";
+      btn.append(strong, sub);
+      btn.addEventListener("click", () => {
+        const idx = draft.categories.indexOf(cat);
+        if (idx === -1) draft.categories.push(cat);
+        else draft.categories.splice(idx, 1);
+        btn.setAttribute("aria-pressed", String(draft.categories.includes(cat)));
+      });
+      grid.append(btn);
+    }
+    content.append(grid);
+  } else if (step === 1) {
+    els.onboardingTitle.textContent = "What's your graduation class?";
+    els.onboardingSubtitle.textContent = "We use this to hide roles that explicitly require a different year or degree.";
+
+    const yrSection = document.createElement("div");
+    const yrLabel = document.createElement("p");
+    yrLabel.className = "ob-section-label";
+    yrLabel.textContent = "Graduation year";
+    const yrRow = document.createElement("div");
+    yrRow.className = "ob-pill-row";
+    const baseYear = Math.max(2026, new Date().getFullYear());
+    const years = [
+      { value: "", label: "Any year" },
+      ...Array.from({ length: 5 }, (_, i) => ({ value: String(baseYear + i), label: String(baseYear + i) })),
+    ];
+    for (const item of years) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ob-pill";
+      btn.setAttribute("aria-pressed", String(draft.gradYear === item.value));
+      btn.textContent = item.label;
+      btn.addEventListener("click", () => {
+        draft.gradYear = item.value;
+        for (const b of yrRow.querySelectorAll("button")) b.setAttribute("aria-pressed", "false");
+        btn.setAttribute("aria-pressed", "true");
+      });
+      yrRow.append(btn);
+    }
+    yrSection.append(yrLabel, yrRow);
+
+    const degSection = document.createElement("div");
+    const degLabel = document.createElement("p");
+    degLabel.className = "ob-section-label";
+    degLabel.textContent = "Degree level";
+    const degRow = document.createElement("div");
+    degRow.className = "ob-pill-row";
+    const degrees = [
+      { value: "", label: "Any degree" },
+      { value: "bachelors", label: "Bachelor's" },
+      { value: "masters", label: "Master's" },
+      { value: "phd", label: "PhD" },
+    ];
+    for (const item of degrees) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ob-pill";
+      btn.setAttribute("aria-pressed", String(draft.degree === item.value));
+      btn.textContent = item.label;
+      btn.addEventListener("click", () => {
+        draft.degree = item.value;
+        for (const b of degRow.querySelectorAll("button")) b.setAttribute("aria-pressed", "false");
+        btn.setAttribute("aria-pressed", "true");
+      });
+      degRow.append(btn);
+    }
+    degSection.append(degLabel, degRow);
+    content.append(yrSection, degSection);
+  } else if (step === 2) {
+    els.onboardingTitle.textContent = "Work authorization in the US";
+    els.onboardingSubtitle.textContent = "Saved only in your browser. Roles that don't mention visa rules stay visible.";
+    const list = document.createElement("div");
+    list.className = "ob-choice-list";
+    const options = [
+      { value: "citizen-permanent", label: "US citizen or permanent resident", desc: "Eligible for roles without visa sponsorship" },
+      { value: "opt-cpt", label: "F-1 student (CPT/OPT)", desc: "Hides US-citizen-only roles and flags visa notes" },
+      { value: "sponsorship", label: "Need sponsorship", desc: "Hides roles that explicitly state no visa sponsorship" },
+      { value: "", label: "Not sure", desc: "Show all roles without hiding by work authorization" },
+    ];
+    for (const opt of options) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ob-chip-card";
+      btn.setAttribute("aria-pressed", String(draft.visa === opt.value));
+      const strong = document.createElement("strong");
+      strong.textContent = opt.label;
+      const desc = document.createElement("span");
+      desc.textContent = opt.desc;
+      btn.append(strong, desc);
+      btn.addEventListener("click", () => {
+        draft.visa = opt.value;
+        for (const b of list.querySelectorAll("button")) b.setAttribute("aria-pressed", "false");
+        btn.setAttribute("aria-pressed", "true");
+      });
+      list.append(btn);
+    }
+    content.append(list);
+  } else {
+    els.onboardingTitle.textContent = "Where in the US?";
+    els.onboardingSubtitle.textContent = "Every role on InternHarness is already US-only.";
+    const list = document.createElement("div");
+    list.className = "ob-choice-list";
+    const whereOpts = [
+      { value: "anywhere", label: "Anywhere in the US", desc: "Show roles in all 50 states, DC, and US remote" },
+      { value: "states", label: "Pick states", desc: "Choose one or more states you want to work in" },
+      { value: "remote", label: "Remote only", desc: "Only show remote US internships" },
+    ];
+
+    const statePicker = document.createElement("div");
+    statePicker.className = "ob-state-picker";
+    statePicker.hidden = draft.where !== "states";
+
+    const searchInput = document.createElement("input");
+    searchInput.type = "search";
+    searchInput.className = "ob-state-search";
+    searchInput.placeholder = "Filter states (e.g. New York, CA)";
+    searchInput.value = state.statePickerQuery;
+    searchInput.setAttribute("aria-label", "Filter US states");
+
+    const stateGrid = document.createElement("div");
+    stateGrid.className = "ob-state-grid";
+
+    const orderedStates = [
+      ...POPULAR_STATES,
+      ...Object.keys(US_STATES).filter((s) => !POPULAR_STATES.includes(s)).sort(),
+    ];
+
+    function renderStateChips() {
+      const q = state.statePickerQuery.trim().toLowerCase();
+      const frag = document.createDocumentFragment();
+      for (const code of orderedStates) {
+        const name = US_STATES[code];
+        if (q && !code.toLowerCase().includes(q) && !name.toLowerCase().includes(q)) continue;
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "ob-state-chip";
+        chip.setAttribute("aria-pressed", String(draft.states.includes(code)));
+        chip.textContent = `${code} · ${name}`;
+        chip.addEventListener("click", () => {
+          const idx = draft.states.indexOf(code);
+          if (idx === -1) draft.states.push(code);
+          else draft.states.splice(idx, 1);
+          chip.setAttribute("aria-pressed", String(draft.states.includes(code)));
+          updateOnboardingNextLabel();
+        });
+        frag.append(chip);
+      }
+      stateGrid.replaceChildren(frag);
+    }
+
+    searchInput.addEventListener("input", () => {
+      state.statePickerQuery = searchInput.value;
+      renderStateChips();
+    });
+    renderStateChips();
+    statePicker.append(searchInput, stateGrid);
+
+    for (const opt of whereOpts) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ob-chip-card";
+      btn.setAttribute("aria-pressed", String(draft.where === opt.value));
+      const strong = document.createElement("strong");
+      strong.textContent = opt.label;
+      const desc = document.createElement("span");
+      desc.textContent = opt.desc;
+      btn.append(strong, desc);
+      btn.addEventListener("click", () => {
+        draft.where = opt.value;
+        for (const b of list.querySelectorAll("button")) b.setAttribute("aria-pressed", "false");
+        btn.setAttribute("aria-pressed", "true");
+        statePicker.hidden = draft.where !== "states";
+        updateOnboardingNextLabel();
+      });
+      list.append(btn);
+    }
+    content.append(list, statePicker);
+  }
+
+  updateOnboardingNextLabel();
+  els.onboardingTitle.focus({ preventScroll: true });
+}
+
+/* --- Tracker & My List --- */
 
 function persistTracker() {
   const res = trackerStore.save(state.tracker);
@@ -1032,8 +1283,6 @@ function handleMark(row, nextStatus, action) {
   const replacement = view.querySelector(`article[data-id="${CSS.escape(row.id)}"] [data-action="${action}"]`);
   if (replacement) replacement.focus({ preventScroll: true });
   else if (state.view === "mylist") els.subtabs.find((button) => button.dataset.tab === state.myListTab)?.focus();
-  else if (state.layout === "list") els.boardStatus.focus();
-  else els.showList.focus();
 }
 
 function updateTrackerCountsUI() {
@@ -1090,6 +1339,7 @@ function renderMyList() {
     const posting = state.liveById.get(item.id) || preparePosting(item.row);
     frag.append(
       createPostingListItem({
+        posting,
         row: item.row,
         entry: item.entry,
         unverifiedReasons: getUnverifiedReasons(posting, {}, state.profile),
@@ -1120,41 +1370,115 @@ function downloadFile(filename, content, mimeType) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function bindEvents() {
-  for (const input of Object.values(els.profileFields)) input.addEventListener("change", saveProfile);
-
-  function setLayout(layout) {
-    if (state.layout === layout) return;
-    state.layout = layout;
-    els.showList.setAttribute("aria-pressed", String(layout === "list"));
-    els.showHighlights.setAttribute("aria-pressed", String(layout === "highlights"));
-    els.boardStatusWrap.hidden = layout !== "list";
-    applyFiltersAndRender(true);
+function handleExportJson() {
+  const json = exportTrackerJson(state.tracker);
+  const filename = `internharness-my-list-${todayIsoDate()}.json`;
+  downloadFile(filename, json, "application/json;charset=utf-8");
+  if (state.view === "mylist") {
+    showMyListFeedback(`Exported ${Object.keys(state.tracker).length} tracked entries as ${filename}.`);
   }
+}
 
-  els.showList.addEventListener("click", () => setLayout("list"));
-  els.showHighlights.addEventListener("click", () => setLayout("highlights"));
-  els.boardStatus.addEventListener("change", () => {
-    state.boardStatus = els.boardStatus.value;
-    applyFiltersAndRender(true);
+function handleExportCsv() {
+  const items = getMyListItems(state.tracker, state.liveById, "active");
+  const csv = exportMyListCsv(items);
+  const filename = `internharness-my-list-${todayIsoDate()}.csv`;
+  downloadFile(filename, csv, "text/csv;charset=utf-8");
+  if (state.view === "mylist") {
+    showMyListFeedback(`Exported ${items.length} saved/applied postings as ${filename}.`);
+  }
+}
+
+async function handleImportJsonFile(inputEl) {
+  const file = inputEl.files && inputEl.files[0];
+  inputEl.value = "";
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const parsed = parseTrackerImportJson(text);
+    if (!parsed.ok) {
+      showMyListFeedback(`Import failed: ${parsed.error}`);
+      return;
+    }
+    const merged = mergeTrackerEntries(state.tracker, parsed.entries);
+    state.tracker = merged.entries;
+    persistTracker();
+    updateTrackerCountsUI();
+    if (state.view === "mylist") {
+      renderMyList();
+      showMyListFeedback(`Imported ${parsed.count} entries (${merged.added} added, ${merged.updated} updated).`);
+    } else {
+      applyFiltersAndRender(false);
+    }
+  } catch {
+    showMyListFeedback("Import failed: could not read the selected file.");
+  }
+}
+
+function bindEvents() {
+  els.editPrefsBtn.addEventListener("click", () => openOnboarding(els.editPrefsBtn));
+  els.onboardingSkip.addEventListener("click", () => closeOnboarding({ skip: true }));
+  els.onboardingBack.addEventListener("click", () => {
+    if (state.onboardingStep > 0) {
+      state.onboardingStep--;
+      renderOnboardingStep();
+    }
   });
-  phone.addEventListener("change", () => {
-    if (state.layout === "highlights") applyFiltersAndRender(false);
+  els.onboardingNext.addEventListener("click", () => {
+    if (state.onboardingStep < 3) {
+      state.onboardingStep++;
+      renderOnboardingStep();
+    } else {
+      closeOnboarding({ save: true });
+    }
   });
-  els.excludedSummary.addEventListener("click", () => {
-    state.excludedOpen = !state.excludedOpen;
-    renderExcluded();
+  els.onboardingOverlay.addEventListener("click", (e) => {
+    if (e.target === els.onboardingOverlay) closeOnboarding({ skip: true });
   });
-  els.showMoreExcluded.addEventListener("click", () => {
-    state.excludedCount += PAGE_SIZE;
-    renderExcluded();
+
+  // Keyboard handling for onboarding dialog (Escape + Tab focus trap) and utility menu.
+  document.addEventListener("keydown", (e) => {
+    if (state.onboardingOpen) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeOnboarding({ skip: true });
+        return;
+      }
+      if (e.key === "Tab") {
+        const focusable = Array.from(
+          els.onboardingOverlay.querySelectorAll('button:not([hidden]):not([disabled]), input:not([hidden]):not([disabled]), [tabindex]:not([tabindex="-1"])')
+        );
+        if (focusable.length > 0) {
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      }
+    } else if (e.key === "Escape" && els.actionsMenu.open) {
+      els.actionsMenu.open = false;
+    }
   });
-  els.shortlistLink.addEventListener("click", () => {
-    if (state.view === "mylist") els.navFeed.click();
+
+  document.addEventListener("click", (e) => {
+    if (els.actionsMenu.open && !els.actionsMenu.contains(e.target)) {
+      els.actionsMenu.open = false;
+    }
   });
+
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && state.feedLoaded) updateFamilyCounts();
+    if (!document.hidden && state.feedLoaded) renderFeedMeta();
   });
+
+  phone.addEventListener("change", () => {
+    if (state.feedLoaded && state.todayItems.length > 0) renderTodayStrip(Date.now());
+  });
+
   els.brandLink.addEventListener("click", (e) => {
     e.preventDefault();
     state.view = "feed";
@@ -1180,71 +1504,158 @@ function bindEvents() {
   });
 
   els.backToFeedBtn.addEventListener("click", () => els.navFeed.click());
-
-  els.retryBtn.addEventListener("click", () => {
-    loadFeed();
+  els.shortlistLink.addEventListener("click", () => {
+    if (state.view === "mylist") els.navFeed.click();
   });
+  els.retryBtn.addEventListener("click", () => loadFeed());
 
-  els.toggleFiltersBtn.addEventListener("click", () => {
-    const isOpen = els.filterDrawer.classList.contains("is-open");
-    setFilterDrawerOpen(!isOpen);
-  });
-
-  let searchTimer = null;
-  els.filterQ.addEventListener("input", () => {
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => {
-      readFiltersFromControls();
-      syncUrlFromState();
-      applyFiltersAndRender(true);
-    }, 80);
-  });
-
-  const onFilterChange = () => {
-    readFiltersFromControls();
-    syncUrlFromState();
-    applyFiltersAndRender(true);
-  };
-
-  els.filterForm.addEventListener("submit", (e) => {
-    e.preventDefault();
-    clearTimeout(searchTimer);
-    onFilterChange();
-  });
-
-  els.filterRoles.addEventListener("click", (event) => {
-    const chip = event.target.closest("[data-family]");
-    if (!chip) return;
-    chip.setAttribute("aria-pressed", String(chip.getAttribute("aria-pressed") !== "true"));
-    onFilterChange();
-  });
-  els.filterTerm.addEventListener("change", onFilterChange);
-  els.filterAts.addEventListener("change", onFilterChange);
-  els.filterYear.addEventListener("change", onFilterChange);
-  els.filterDegree.addEventListener("change", onFilterChange);
-  els.filterUs.addEventListener("change", onFilterChange);
-  els.filterNoCit.addEventListener("change", onFilterChange);
-  els.filterNoSpon.addEventListener("change", onFilterChange);
-  els.filterNew24h.addEventListener("change", onFilterChange);
-  els.filterSinceVisit.addEventListener("change", onFilterChange);
-  els.filterOlder.addEventListener("change", onFilterChange);
-
-  els.toggleShowHidden.addEventListener("change", () => {
-    state.showHiddenInFeed = els.toggleShowHidden.checked;
-    applyFiltersAndRender(true);
-  });
-
-  const resetAllFilters = () => {
-    state.filters = cloneDefaultFilters();
-    state.boardStatus = "";
-    els.boardStatus.value = "";
+  const applyFilterUpdate = () => {
+    state.justFinishedOnboarding = false;
     syncControlsFromFilters();
     syncUrlFromState();
     applyFiltersAndRender(true);
   };
 
+  let searchTimer = null;
+  const handleQueryUpdate = () => {
+    const prevQ = state.filters.q;
+    const nextQ = els.filterQ.value.trim();
+    state.filters.q = nextQ;
+    if (nextQ && !prevQ && !state.userChoseSort) {
+      state.filters.sort = "best";
+    } else if (!nextQ && prevQ && !state.userChoseSort) {
+      state.filters.sort = "newest";
+    }
+    applyFilterUpdate();
+  };
+
+  els.filterQ.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(handleQueryUpdate, 80);
+  });
+
+  els.filterForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    clearTimeout(searchTimer);
+    handleQueryUpdate();
+  });
+
+  // Quick toggles (at most 3)
+  els.quickRemote.addEventListener("click", () => {
+    state.filters.workMode = state.filters.workMode === "remote" ? "" : "remote";
+    applyFilterUpdate();
+  });
+
+  els.quickWeek.addEventListener("click", () => {
+    const next = !(state.filters.thisWeek || state.filters.postedWithin === "7");
+    state.filters.thisWeek = next;
+    if (next) state.filters.postedWithin = "7";
+    else if (state.filters.postedWithin === "7") state.filters.postedWithin = "";
+    applyFilterUpdate();
+  });
+
+  els.quickHideApplied.addEventListener("click", () => {
+    state.filters.hideApplied = !state.filters.hideApplied;
+    applyFilterUpdate();
+  });
+
+  // Sort toggle
+  els.sortNewest.addEventListener("click", () => {
+    state.userChoseSort = true;
+    state.filters.sort = "newest";
+    applyFilterUpdate();
+  });
+
+  els.sortBest.addEventListener("click", () => {
+    state.userChoseSort = true;
+    state.filters.sort = "best";
+    applyFilterUpdate();
+  });
+
+  // More filters sheet
+  els.toggleFiltersBtn.addEventListener("click", () => {
+    setFilterSheetOpen(els.filterSheet.hidden);
+  });
+  els.closeFiltersBtn.addEventListener("click", () => setFilterSheetOpen(false));
+
+  els.filterPosted.addEventListener("change", () => {
+    const val = els.filterPosted.value;
+    state.filters.postedWithin = val;
+    state.filters.thisWeek = val === "7";
+    state.filters.includeOlder = val === "120";
+    applyFilterUpdate();
+  });
+
+  els.filterMode.addEventListener("change", () => {
+    state.filters.workMode = els.filterMode.value;
+    applyFilterUpdate();
+  });
+
+  els.filterState.addEventListener("change", () => {
+    state.filters.state = els.filterState.value;
+    applyFilterUpdate();
+  });
+
+  els.filterTerm.addEventListener("change", () => {
+    state.filters.term = els.filterTerm.value;
+    applyFilterUpdate();
+  });
+
+  els.filterCategories.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-category]");
+    if (!chip) return;
+    const cat = chip.dataset.category;
+    const idx = state.filters.categories.indexOf(cat);
+    if (idx === -1) state.filters.categories.push(cat);
+    else state.filters.categories.splice(idx, 1);
+    applyFilterUpdate();
+  });
+
+  const resetAllFilters = () => {
+    state.filters = cloneDefaultFilters();
+    state.userChoseSort = false;
+    applyFilterUpdate();
+  };
+
   els.resetFiltersBtn.addEventListener("click", resetAllFilters);
+  els.sheetResetBtn.addEventListener("click", resetAllFilters);
   els.emptyResetBtn.addEventListener("click", resetAllFilters);
+
+  const extendToOlderRoles = () => {
+    state.filters.includeOlder = true;
+    state.filters.postedWithin = "120";
+    state.filters.thisWeek = false;
+    applyFilterUpdate();
+  };
+
+  els.showOlderBtn.addEventListener("click", extendToOlderRoles);
+  els.emptyOlderBtn.addEventListener("click", extendToOlderRoles);
+
+  els.todayToggleBtn.addEventListener("click", () => {
+    state.todayExpanded = !state.todayExpanded;
+    renderTodayStrip(Date.now());
+  });
+
+  els.showMoreBtn.addEventListener("click", () => {
+    state.visibleCount = Math.min(state.visibleCount + PAGE_SIZE, state.earlierItems.length);
+    renderEarlierGrid(Date.now());
+    updateFeedStatusAndPagination();
+  });
+
+  els.excludedSummary.addEventListener("click", () => {
+    state.excludedOpen = !state.excludedOpen;
+    renderExcluded();
+  });
+
+  els.showMoreExcluded.addEventListener("click", () => {
+    state.excludedCount += PAGE_SIZE;
+    renderExcluded();
+  });
+
+  els.toggleShowHidden.addEventListener("change", () => {
+    state.showHiddenInFeed = els.toggleShowHidden.checked;
+    applyFiltersAndRender(true);
+  });
 
   els.copyLinkBtn.addEventListener("click", async () => {
     syncUrlFromState();
@@ -1252,9 +1663,9 @@ function bindEvents() {
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(url);
-        els.copyLinkBtn.textContent = "Copied!";
+        els.copyLinkBtn.textContent = "Copied link!";
         setTimeout(() => {
-          els.copyLinkBtn.textContent = "Copy filter link";
+          els.copyLinkBtn.textContent = "Copy link";
         }, 1600);
         return;
       }
@@ -1263,15 +1674,21 @@ function bindEvents() {
     }
     els.copyLinkBtn.textContent = "Link in address bar";
     setTimeout(() => {
-      els.copyLinkBtn.textContent = "Copy filter link";
+      els.copyLinkBtn.textContent = "Copy link";
     }, 1800);
   });
 
-  els.showMoreBtn.addEventListener("click", () => {
-    const prev = Math.min(state.visibleCount, state.filtered.length);
-    state.visibleCount = Math.min(state.visibleCount + PAGE_SIZE, state.filtered.length);
-    renderBoardRows(prev, state.visibleCount, false);
-    updateFeedStatusAndPagination();
+  els.menuExportJson.addEventListener("click", () => {
+    els.actionsMenu.open = false;
+    handleExportJson();
+  });
+  els.menuExportCsv.addEventListener("click", () => {
+    els.actionsMenu.open = false;
+    handleExportCsv();
+  });
+  els.menuImportJson.addEventListener("change", () => {
+    els.actionsMenu.open = false;
+    handleImportJsonFile(els.menuImportJson);
   });
 
   for (const btn of els.subtabs) {
@@ -1281,44 +1698,9 @@ function bindEvents() {
     });
   }
 
-  els.exportJsonBtn.addEventListener("click", () => {
-    const json = exportTrackerJson(state.tracker);
-    const filename = `internharness-my-list-${todayIsoDate()}.json`;
-    downloadFile(filename, json, "application/json;charset=utf-8");
-    showMyListFeedback(`Exported ${Object.keys(state.tracker).length} tracked entries as ${filename}.`);
-  });
-
-  els.exportCsvBtn.addEventListener("click", () => {
-    const items = getMyListItems(state.tracker, state.liveById, "active");
-    const csv = exportMyListCsv(items);
-    const filename = `internharness-my-list-${todayIsoDate()}.csv`;
-    downloadFile(filename, csv, "text/csv;charset=utf-8");
-    showMyListFeedback(`Exported ${items.length} saved/applied postings as ${filename}.`);
-  });
-
-  els.importJsonInput.addEventListener("change", async () => {
-    const file = els.importJsonInput.files && els.importJsonInput.files[0];
-    els.importJsonInput.value = "";
-    if (!file) return;
-    try {
-      const text = await file.text();
-      const parsed = parseTrackerImportJson(text);
-      if (!parsed.ok) {
-        showMyListFeedback(`Import failed: ${parsed.error}`);
-        return;
-      }
-      const merged = mergeTrackerEntries(state.tracker, parsed.entries);
-      state.tracker = merged.entries;
-      persistTracker();
-      updateTrackerCountsUI();
-      renderMyList();
-      showMyListFeedback(
-        `Imported ${parsed.count} entries (${merged.added} added, ${merged.updated} updated).`
-      );
-    } catch {
-      showMyListFeedback("Import failed: could not read the selected file.");
-    }
-  });
+  els.exportJsonBtn.addEventListener("click", handleExportJson);
+  els.exportCsvBtn.addEventListener("click", handleExportCsv);
+  els.importJsonInput.addEventListener("change", () => handleImportJsonFile(els.importJsonInput));
 
   window.addEventListener("popstate", () => {
     const parsed = searchParamsToState(window.location.search);
