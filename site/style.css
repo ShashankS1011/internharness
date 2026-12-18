@@ -132,12 +132,22 @@ select {
 }
 
 .brand-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
   color: var(--text);
   font-size: 1.45rem;
   font-weight: 800;
   line-height: 1.2;
   letter-spacing: -0.035em;
   text-decoration: none;
+}
+
+.brand-mark {
+  display: block;
+  width: 2.25rem;
+  height: 2.25rem;
+  flex: none;
 }
 
 .view-nav {
