@@ -1301,6 +1301,7 @@ select {
 
   .header-inner {
     gap: 8px;
+    padding-block: 14px;
   }
 
   .brand-title {
@@ -1309,6 +1310,14 @@ select {
 
   .view-nav {
     flex-wrap: wrap;
+  }
+
+  .hero {
+    padding-block: 16px;
+  }
+
+  .hero-trust {
+    margin-top: 12px;
   }
 
   .search-stack {
@@ -1323,7 +1332,6 @@ select {
     text-align: center;
   }
 
-  .student-profile,
   .filter-selects,
   .highlight-list,
   .agent-panel {
@@ -1334,16 +1342,20 @@ select {
     gap: 8px;
   }
 
-  .student-profile label:has(select),
-  .student-profile .select-group {
-    display: grid;
-    grid-template-columns: 5.5rem minmax(0, 1fr);
-    align-items: center;
-    gap: 8px;
+  .role-fieldset {
+    margin-block: 8px;
   }
 
-  .student-profile select {
-    margin-top: 0;
+  .role-pills {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    padding: 5px;
+  }
+
+  .role-pill {
+    flex: none;
+    white-space: nowrap;
   }
 
   .agent-panel {
