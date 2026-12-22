@@ -7,7 +7,7 @@ I built InternHarness to help you find roles, decide what to build next, and pre
 The local agent tools support macOS and Linux, including Linux under WSL. Use Python 3.11 or newer.
 
 ```sh
-git clone https://github.com/arnoldokoye/internharness.git
+git clone --single-branch --branch main --depth 1 https://github.com/arnoldokoye/internharness.git
 cd internharness
 python -m venv .venv
 source .venv/bin/activate

@@ -42,7 +42,7 @@ I'm Arnold Okoye, a data sciences student at Penn State. I built InternHarness b
 **1. Install it**
 
 ```sh
-git clone https://github.com/arnoldokoye/internharness.git
+git clone --single-branch --branch main --depth 1 https://github.com/arnoldokoye/internharness.git
 cd internharness
 python -m venv .venv && source .venv/bin/activate
 python -m pip install ".[agent]"
@@ -104,6 +104,10 @@ Your profile, stories, plans and drafts are files in your own workspace folder. 
 **I'm on Windows.** Use [WSL](https://learn.microsoft.com/windows/wsl/install), then follow the same steps. The website works everywhere.
 
 **Something's wrong with a tag.** Click the tag on the website, then **Report this tag**. That opens a pre-filled issue.
+
+## Contributing
+
+Want to add a company or fix a tag? [CONTRIBUTING.md](CONTRIBUTING.md) walks you through your first pull request, and [good first issues](https://github.com/arnoldokoye/internharness/labels/good%20first%20issue) are small and ready to pick up.
 
 ## For developers
 
