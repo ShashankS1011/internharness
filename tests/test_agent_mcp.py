@@ -122,7 +122,8 @@ def exchange_stdio(root, requests, canaries):
                     await request(request_id, method, params)
                     for request_id, (method, params) in enumerate(requests, start=1)
                 ]
-                remaining, _ = await asyncio.wait_for(process.communicate(), timeout=10)
+                # Python 3.11 only closes stdin here when it is given input.
+                remaining, _ = await asyncio.wait_for(process.communicate(b""), timeout=10)
                 for line in remaining.splitlines(keepends=True):
                     frame(line)
                 assert not remaining, "Unexpected additional JSON-RPC frames"

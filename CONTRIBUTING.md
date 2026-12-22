@@ -18,9 +18,11 @@ InternHarness helps students find internships they can actually apply to. If you
 4. Run the checks:
 
    ```sh
-   python -m pytest --fail-on-skip
+   python -m pytest
    node --test site/lib.test.mjs
    ```
+
+   Two tests only run on a Mac, so they're skipped on Linux and WSL. GitHub runs the same checks on your pull request.
 
 5. Open a pull request with `Fixes #123` and one or two sentences on what changed and how you checked it.
 
