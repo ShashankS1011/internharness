@@ -10,9 +10,11 @@ InternHarness helps students find internships they can actually apply to. If you
    ```sh
    git clone --single-branch --branch main --depth 1 https://github.com/YOUR-USERNAME/internharness.git
    cd internharness
-   python -m venv .venv && source .venv/bin/activate
+   python3 -m venv .venv && source .venv/bin/activate
    pip install -e ".[agent,test]"
    ```
+
+   You need Python 3.11 or newer. Check with `python3 --version`. The Python that comes with a Mac is older, and it fails with a confusing `setup.py not found` error. On Windows, do this inside [WSL](https://learn.microsoft.com/windows/wsl/install).
 
 3. Make the change, and add a test that fails without it.
 4. Run the checks:
@@ -23,6 +25,8 @@ InternHarness helps students find internships they can actually apply to. If you
    ```
 
    Two tests only run on a Mac, so they're skipped on Linux and WSL. GitHub runs the same checks on your pull request.
+
+   Can't get the tests running? Open the pull request anyway, say what went wrong, and we'll use GitHub's run. Don't drop an issue over setup trouble.
 
 5. Open a pull request with `Fixes #123` and one or two sentences on what changed and how you checked it.
 
