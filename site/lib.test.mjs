@@ -35,6 +35,7 @@ import {
   getPostingEligibility,
   getTrackerCounts,
   getUnverifiedReasons,
+  groupIdenticalListings,
   isNewToday,
   markPostingStatus,
   mergeTrackerEntries,
@@ -978,5 +979,93 @@ describe("export-control and OPT/CPT visa tags", () => {
     assert.equal(getPostingEligibility(find("opt"), { visa: "opt-cpt" }).tone, "ok");
     assert.equal(getPostingEligibility(find("opt"), { visa: "sponsorship" }).label, "OPT/CPT only: sponsorship not stated");
     assert.equal(getPostingEligibility(find("export"), { visa: "opt-cpt" }).tone, "warn");
+  });
+});
+
+describe("identical listing grouping", () => {
+  const boardItems = (rows) => splitBoardPostings(preparePostings(rows), {}, "", {}).visible;
+
+  it("collapses identical company, title, and location into one row with every original link", () => {
+    const items = boardItems([
+      makeRow({ id: "ashby:1", url: "https://example.com/jobs/1", ats_published_at: "2026-12-16" }),
+      makeRow({ id: "ashby:2", url: "https://example.com/jobs/2", ats_published_at: "2026-12-15" }),
+      makeRow({
+        id: "greenhouse:3",
+        company: "  acme   robotics ",
+        title: "software engineering intern",
+        location: "San Francisco,  CA",
+        url: "https://example.com/jobs/3",
+        ats_published_at: "2026-12-14",
+      }),
+    ]);
+
+    const groups = groupIdenticalListings(items);
+
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].posting.id, "ashby:1");
+    assert.equal(groups[0].count, 3);
+    assert.deepEqual(
+      groups[0].listings.map(({ posting }) => posting.raw.url),
+      [
+        "https://example.com/jobs/1",
+        "https://example.com/jobs/2",
+        "https://example.com/jobs/3",
+      ]
+    );
+    assert.equal(items.length, 3);
+    assert.equal(items[0].listings, undefined);
+  });
+
+  it("keeps the first position when duplicates are not adjacent", () => {
+    const groups = groupIdenticalListings(boardItems([
+      makeRow({ id: "first", ats_published_at: "2026-12-16" }),
+      makeRow({
+        id: "other",
+        company: "OtherCo",
+        title: "Data Intern",
+        location: "Austin, TX",
+        ats_published_at: "2026-12-15",
+      }),
+      makeRow({ id: "duplicate", ats_published_at: "2026-12-14" }),
+    ]));
+
+    assert.deepEqual(groups.map((group) => group.posting.id), ["first", "other"]);
+    assert.deepEqual(groups.map((group) => group.count), [2, 1]);
+    assert.deepEqual(
+      groups[0].listings.map(({ posting }) => posting.id),
+      ["first", "duplicate"]
+    );
+  });
+
+  it("does not group listings that differ in company, title, or location", () => {
+    const groups = groupIdenticalListings(boardItems([
+      makeRow({ id: "base" }),
+      makeRow({ id: "company", company: "OtherCo" }),
+      makeRow({ id: "title", title: "Data Engineering Intern" }),
+      makeRow({ id: "location", location: "New York, NY" }),
+    ]));
+
+    assert.equal(groups.length, 4);
+    assert.deepEqual(groups.map((group) => group.count), [1, 1, 1, 1]);
+  });
+
+  it("does not group listings with a missing company, title, or location", () => {
+    const groups = groupIdenticalListings(boardItems([
+      makeRow({ id: "blank-location-1", location: "" }),
+      makeRow({ id: "blank-location-2", location: "  " }),
+      makeRow({ id: "blank-title-1", title: "" }),
+      makeRow({ id: "blank-title-2", title: " " }),
+      makeRow({ id: "blank-company-1", company: "" }),
+      makeRow({ id: "blank-company-2", company: " " }),
+    ]));
+
+    assert.equal(groups.length, 6);
+    assert.ok(groups.every((group) => group.count === 1));
+  });
+
+  it("returns no groups for missing or empty input", () => {
+    assert.deepEqual(groupIdenticalListings([]), []);
+    assert.deepEqual(groupIdenticalListings(null), []);
+    assert.deepEqual(groupIdenticalListings(undefined), []);
   });
 });

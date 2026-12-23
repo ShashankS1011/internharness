@@ -1396,6 +1396,42 @@ export function splitBoardPostings(postings, tracker, status, profile, filters =
   return { visible, excluded };
 }
 
+function normalizeListingField(value) {
+  return String(value || "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/**
+ * Collapse board items whose company, title, and location are identical
+ * apart from letter case and repeated whitespace. The first item in each
+ * group stays as the representative row, group order follows first
+ * appearance, and every original item is kept in `listings` so callers can
+ * still reach each original link. Items missing any of the three fields are
+ * never grouped, since there is not enough detail to call them identical.
+ */
+export function groupIdenticalListings(items) {
+  if (!Array.isArray(items)) return [];
+  const groups = [];
+  const byKey = new Map();
+  for (const item of items) {
+    const posting = item?.posting ?? item;
+    if (!posting || typeof posting !== "object") continue;
+    const row = posting.raw ?? posting;
+    const parts = [row.company, row.title, row.location].map(normalizeListingField);
+    const key = parts.every(Boolean) ? JSON.stringify(parts) : null;
+    const existing = key ? byKey.get(key) : null;
+    if (existing) {
+      existing.listings.push(item);
+      existing.count = existing.listings.length;
+      continue;
+    }
+    const base = item?.posting ? item : { posting };
+    const group = { ...base, listings: [item], count: 1 };
+    groups.push(group);
+    if (key) byKey.set(key, group);
+  }
+  return groups;
+}
+
 export function summarizeExclusions(excluded) {
   const counts = new Map();
   for (const { eligibility: { reason } } of excluded) {

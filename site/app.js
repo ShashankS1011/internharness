@@ -7,7 +7,6 @@ import {
   cleanPreferences,
   cloneDefaultFilters,
   countActiveFilters,
-  countNewToday,
   countSheetFilters,
   createTrackerStore,
   exportMyListCsv,
@@ -26,6 +25,7 @@ import {
   getPostingEligibility,
   getTrackerCounts,
   getUnverifiedReasons,
+  groupIdenticalListings,
   isNewToday,
   loadPreferences,
   markPostingStatus,
@@ -78,6 +78,7 @@ const trackerStore = createTrackerStore(storage);
 const state = {
   meta: null,
   prepared: [],
+  totalRows: 0,
   liveById: new Map(),
   filtered: [],
   todayItems: [],
@@ -302,6 +303,7 @@ async function loadFeed() {
 
     state.meta = data.meta || null;
     state.prepared = preparePostings(data.postings);
+    state.totalRows = groupIdenticalListings(state.prepared.map((posting) => ({ posting }))).length;
     state.liveById = new Map();
     for (const p of state.prepared) {
       state.liveById.set(p.id, p);
@@ -324,6 +326,7 @@ async function loadFeed() {
     els.errorBanner.hidden = false;
     els.errorTitle.textContent = "Could not load the internship feed.";
     els.errorDetail.textContent = `${state.feedError} Check that ${FEED_URL} is reachable and retry. Your saved list is still available in My list.`;
+    state.totalRows = 0;
     els.feedMeta.textContent = "Feed unavailable";
     els.resultsStatus.textContent = "Unable to display live postings.";
     state.feedLoaded = false;
@@ -337,7 +340,10 @@ async function loadFeed() {
 }
 
 function renderFeedMeta() {
-  const { total: newToday } = countNewToday(state.prepared);
+  const nowMs = Date.now();
+  const newToday = groupIdenticalListings(state.prepared.map((posting) => ({ posting })))
+    .filter((group) => group.listings.some(({ posting }) => isNewToday(posting, nowMs)))
+    .length;
   const generatedAt = state.meta?.generated_at;
   const boards = summarizeBoards(state.meta);
   els.feedMeta.replaceChildren(`${newToday.toLocaleString()} new today · `);
@@ -454,7 +460,16 @@ function computeBoardResults(profile = state.profile, filters = state.filters) {
     includeHidden: state.showHiddenInFeed,
     profile,
   });
-  return splitBoardPostings(matched, state.tracker, "", profile, filters);
+  const board = splitBoardPostings(matched, state.tracker, "", profile, filters);
+  return {
+    visible: groupIdenticalListings(board.visible),
+    excluded: groupIdenticalListings(board.excluded),
+  };
+}
+
+function groupIsNewToday(item, nowMs) {
+  const listings = item.listings || [{ posting: item.posting }];
+  return listings.some(({ posting }) => isNewToday(posting, nowMs));
 }
 
 function countOlderAvailable() {
@@ -496,7 +511,7 @@ function applyFiltersAndRender(resetPage = true) {
     const today = [];
     const earlier = [];
     for (const item of visible) {
-      if (isNewToday(item.posting, nowMs)) today.push(item);
+      if (groupIsNewToday(item, nowMs)) today.push(item);
       else earlier.push(item);
     }
     state.todayItems = today;
@@ -551,7 +566,7 @@ function renderEarlierGrid(nowMs) {
 }
 
 function updateFeedStatusAndPagination() {
-  const total = state.prepared.length;
+  const total = state.totalRows;
   const matched = state.filtered.length;
   const hiddenCount = getTrackerCounts(state.tracker).hidden;
 
@@ -624,7 +639,8 @@ function updateFeedStatusAndPagination() {
   }
 }
 
-function createFeedCard({ posting, eligibility }, nowMs = Date.now()) {
+function createFeedCard(item, nowMs = Date.now()) {
+  const { posting, eligibility } = item;
   return createPostingListItem({
     posting,
     row: posting.raw,
@@ -634,7 +650,46 @@ function createFeedCard({ posting, eligibility }, nowMs = Date.now()) {
     closed: false,
     inMyList: false,
     nowMs,
+    groupedListings: item.listings || null,
+    listingCount: item.count || 1,
+    newToday: groupIsNewToday(item, nowMs),
   });
+}
+
+function createGroupedListingLinks(groupedListings, listingCount) {
+  if (!groupedListings || listingCount < 2) return null;
+  const details = document.createElement("details");
+  details.className = "posting-more grouped-listing-links";
+  const summary = document.createElement("summary");
+  summary.textContent = `All ${listingCount.toLocaleString()} listing links`;
+  details.append(summary);
+
+  const links = document.createElement("div");
+  links.className = "chips-row";
+  groupedListings.forEach((listing, index) => {
+    const row = listing.posting?.raw || listing.row || listing;
+    const safeUrl = safeHttpUrl(row.url);
+    if (!safeUrl) {
+      const unavailable = document.createElement("span");
+      unavailable.className = "chip chip--pending";
+      unavailable.textContent = `Listing ${index + 1} unavailable`;
+      links.append(unavailable);
+      return;
+    }
+    const link = document.createElement("a");
+    link.className = "chip";
+    link.href = safeUrl;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = `Listing ${index + 1} ↗`;
+    link.setAttribute(
+      "aria-label",
+      `Listing ${index + 1} of ${listingCount}: ${row.title || "Untitled role"} at ${row.company || "Unknown company"}`
+    );
+    links.append(link);
+  });
+  details.append(links);
+  return details;
 }
 
 function renderExcluded() {
@@ -697,7 +752,19 @@ function createEligibilityLine(row, eligibility) {
   return line;
 }
 
-function createPostingListItem({ posting, row, entry, unverifiedReasons, eligibility, closed, inMyList, nowMs }) {
+function createPostingListItem({
+  posting,
+  row,
+  entry,
+  unverifiedReasons,
+  eligibility,
+  closed,
+  inMyList,
+  nowMs,
+  groupedListings = null,
+  listingCount = 1,
+  newToday = null,
+}) {
   const li = document.createElement("li");
   const article = document.createElement("article");
   article.className = "posting-card";
@@ -724,7 +791,7 @@ function createPostingListItem({ posting, row, entry, unverifiedReasons, eligibi
   initial.textContent = Array.from(companySpan.textContent)[0].toUpperCase();
   companyRow.append(initial, companySpan);
 
-  if (!closed && posting && isNewToday(posting, nowMs)) {
+  if (!closed && posting && (newToday ?? isNewToday(posting, nowMs))) {
     const badge = document.createElement("span");
     badge.className = "new-today-badge";
     badge.textContent = "New today";
@@ -755,6 +822,13 @@ function createPostingListItem({ posting, row, entry, unverifiedReasons, eligibi
     loc.className = "meta-item";
     loc.textContent = row.location;
     meta.append(loc);
+  }
+
+  if (listingCount > 1) {
+    const countBadge = document.createElement("span");
+    countBadge.className = "meta-badge";
+    countBadge.textContent = `${listingCount.toLocaleString()} listings`;
+    meta.append(countBadge);
   }
 
   const category = row.category || posting?.category || row.role_family;
@@ -987,7 +1061,10 @@ function createPostingListItem({ posting, row, entry, unverifiedReasons, eligibi
 
   more.append(reportLink);
   actions.append(createPostingLink(row, eligibility, closed), trackerBtns);
-  article.append(actions, more);
+  article.append(actions);
+  const groupedLinks = createGroupedListingLinks(groupedListings, listingCount);
+  if (groupedLinks) article.append(groupedLinks);
+  article.append(more);
 
   li.append(article);
   return li;
