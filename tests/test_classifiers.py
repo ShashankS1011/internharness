@@ -105,6 +105,20 @@ def test_classify_geography_extracts_us_locations_and_states():
     assert multi.states == ("CA", "MI")
 
 
+@pytest.mark.parametrize(("location", "states"), [
+    ("Cambridge Crossing - MA - US", ("MA",)),
+    ("Cambridge Crossing - MA - USA", ("MA",)),
+    ("Cambridge Crossing - MA, US", ("MA",)),
+    ("Cambridge Crossing MA US", ("MA",)),
+    ("Cambridge Crossing - CA - US", ("CA",)),
+    ("Cambridge Crossing - XX - US", ()),
+])
+def test_trailing_state_and_us_code(location, states):
+    res = classify_geography([location])
+    assert res.flag == "US"
+    assert res.states == states
+
+
 @pytest.mark.parametrize(("title", "role_family", "expected"), [
     # In-scope across all 7 categories
     ("Software Engineering Intern", "CS", "Software"),
