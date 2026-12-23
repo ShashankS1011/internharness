@@ -5,6 +5,7 @@ from internharness.classifiers import (
     classify_geography,
     geography,
     site_category,
+    term_values,
 )
 
 
@@ -229,3 +230,32 @@ def test_site_category_audit_cases(title, expected):
 ])
 def test_geography_audit_cases(location, expected):
     assert geography([location]) == expected
+
+
+@pytest.mark.parametrize(("title", "expected"), [
+    ("Summer Software Engineer Intern 2027", ["summer 2027"]),
+    ("Summer Internship 2027", ["summer 2027"]),
+    ("Summer 2027 Software Engineer Intern", ["summer 2027"]),
+    ("2027 Summer Software Engineer Intern", ["summer 2027"]),
+    ("Fall 2026 Data Science Intern", ["fall 2026"]),
+    ("Winter 2026 Product Management Intern", ["winter 2026"]),
+    ("Fall/Winter 2026", ["fall 2026", "winter 2026"]),
+    ("Fall/Winter Intern 2026", ["fall 2026", "winter 2026"]),
+    ("Autumn 2026 Intern", ["fall 2026"]),
+    ("Software Engineer Intern 2027", []),
+    ("Summer Software Engineer Intern", []),
+])
+def test_term_values(title, expected):
+    assert term_values(title) == expected
+
+
+@pytest.mark.parametrize(("title", "expected"), [
+    (
+        "Summer intern program for students who will graduate from university in 2027",
+        [],
+    ),
+    ("Summer intern, Fall 2027", ["fall 2027"]),
+    ("Summer 2027 intern for the class of 2028", ["summer 2027"]),
+])
+def test_term_values_does_not_pair_a_season_with_a_distant_year(title, expected):
+    assert term_values(title) == expected
