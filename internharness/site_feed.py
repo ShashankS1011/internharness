@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 
 from .classifiers import (
@@ -10,7 +11,7 @@ from .classifiers import (
     is_placeholder_location,
     site_category,
 )
-from .feed import META_FIELDS, validate_tags
+from .feed import META_FIELDS, _aware_date, validate_tags
 from .places import STATE_CODES_SET
 from .tags import TAG_STATUSES
 
@@ -30,6 +31,56 @@ SITE_RECORD_FIELDS = frozenset({
     "tags",
     "tag_status",
 })
+
+# A term is past once the feed date moves beyond its final month. Winter
+# 2027 therefore sits after Fall 2026 and before Spring 2027: it stays
+# through February 2027, while Spring 2027 stays through May 2027 and
+# Fall 2026 is gone from a December 2026 feed.
+_TERM_END_MONTH = {
+    "winter": 2,
+    "spring": 5,
+    "summer": 8,
+    "fall": 11,
+}
+_TERM_RE = re.compile(
+    r"^\s*(?:(?P<season>winter|spring|summer|fall|autumn)[\s_-]+(?P<year>20\d{2})"
+    r"|(?P<year_first>20\d{2})[\s_-]+(?P<season_last>winter|spring|summer|fall|autumn))\s*$",
+    re.I,
+)
+
+
+def _parse_term(value) -> tuple[str, int] | None:
+    if not isinstance(value, str):
+        return None
+    match = _TERM_RE.match(value)
+    if not match:
+        return None
+    season = (match.group("season") or match.group("season_last")).lower()
+    if season == "autumn":
+        season = "fall"
+    year = int(match.group("year") or match.group("year_first"))
+    return season, year
+
+
+def _effective_term(row: dict):
+    """Return the tagged term when known, otherwise the title based guess."""
+    tags = row.get("tags")
+    if isinstance(tags, dict):
+        term_tag = tags.get("term")
+        if isinstance(term_tag, dict):
+            value = term_tag.get("v")
+            if isinstance(value, str) and value.strip().lower() != "unknown":
+                return value
+    return row.get("term_guess")
+
+
+def _is_past_term(row: dict, generated_day) -> bool:
+    parsed = _parse_term(_effective_term(row))
+    if parsed is None:
+        # Missing, unknown, or unrecognised terms stay in the feed.
+        return False
+    season, year = parsed
+    return (generated_day.year, generated_day.month) > (year, _TERM_END_MONTH[season])
 
 
 def resolve_posting_geography(row: dict, record: dict | None = None):
@@ -64,9 +115,13 @@ def resolve_posting_geography(row: dict, record: dict | None = None):
 def build_site_feed(full_feed: dict, state: dict | None = None) -> dict:
     """Project the full active feed into the slim US-only, tech-only site schema."""
     records = (state or {}).get("postings", {}) if isinstance(state, dict) else {}
+    # _aware_date converts generated_at to its Eastern calendar date.
+    generated_day = _aware_date(full_feed["meta"]["generated_at"])
     site_rows: list[dict] = []
 
     for row in full_feed.get("postings", []):
+        if _is_past_term(row, generated_day):
+            continue
         category = site_category(row.get("title", ""), row.get("role_family", ""))
         if not category:
             continue
