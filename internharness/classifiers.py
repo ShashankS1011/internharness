@@ -310,6 +310,10 @@ _CITY_STATE_SUFFIX_RE = re.compile(r"^(?P<city>[A-Za-z][A-Za-z .'’]{2,40}?)\s*
 _STATE_ZIP_RE = re.compile(r"(?:^|[\s,])(?P<state>[A-Z]{2})\s*,?\s*\d{5}(?:-\d{4})?\b")
 _REMOTE_STATE_RE = re.compile(r"^\s*remote\s*[-–—:,/\s]\s*(?P<state>[A-Z]{2})\s*$", re.I)
 _US_PREFIX_STATE_RE = re.compile(r"\b(?:US|USA)\s*[-–—.]\s*(?P<state>[A-Z]{2})(?=\s*[-–—.,\s]|$)")
+# Trailing state and country codes, e.g. "Cambridge Crossing - MA - US".
+_TRAILING_STATE_US_RE = re.compile(
+    r"(?:^|[\s,;:\-–—/])(?P<state>[A-Z]{2})(?:\s*[-–—,;:/]\s*|\s+)(?:US|USA)\s*$"
+)
 _FOREIGN_ISO2_PREFIX_RE = re.compile(r"^\s*(?P<cc>[A-Z]{2})\s*[-–—]\s*[A-Za-z]")
 
 _US_CITY_WORD_RE = re.compile(
@@ -438,6 +442,9 @@ def _extract_us_states_from_text(text: str) -> set[str]:
         st = m.group("state")
         if st in STATE_CODES_SET:
             states.add(st)
+    m_trailing_us_state = _TRAILING_STATE_US_RE.search(text)
+    if m_trailing_us_state and m_trailing_us_state.group("state") in STATE_CODES_SET:
+        states.add(m_trailing_us_state.group("state"))
     for m in _CITY_COMMA_STATE_RE.finditer(text):
         st = m.group("state")
         if st in STATE_CODES_SET:
