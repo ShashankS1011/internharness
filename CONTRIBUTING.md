@@ -21,7 +21,7 @@ InternHarness helps students find internships they can actually apply to. If you
 
    ```sh
    python -m pytest
-   node --test site/lib.test.mjs
+   node --test site/lib.test.mjs site/accessibility.test.mjs
    ```
 
    Two tests only run on a Mac, so they're skipped on Linux and WSL. GitHub runs the same checks on your pull request.
