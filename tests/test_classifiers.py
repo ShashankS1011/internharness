@@ -105,6 +105,18 @@ def test_classify_geography_extracts_us_locations_and_states():
     assert multi.states == ("CA", "MI")
 
 
+@pytest.mark.parametrize(("location", "states"), [
+    ("US SC Anderson", ("SC",)),
+    ("USA SC Anderson", ("SC",)),
+    ("US SC, Anderson", ("SC",)),
+    ("US XX Anderson", ()),
+])
+def test_leading_us_and_state_code(location, states):
+    res = classify_geography([location])
+    assert res.flag == "US"
+    assert res.states == states
+
+
 @pytest.mark.parametrize(("title", "role_family", "expected"), [
     # In-scope across all 7 categories
     ("Software Engineering Intern", "CS", "Software"),
