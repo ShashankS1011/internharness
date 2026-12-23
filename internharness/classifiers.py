@@ -815,14 +815,60 @@ def is_internship(title, employment=()):
     return any(INTERN.search(text) for text in (title, *employment) if isinstance(text, str))
 
 
-def term_values(text):
-    return sorted(
-        {
-            f"{season.lower().replace('autumn', 'fall')} {year}"
-            for season, year in re.findall(r"\b(summer|spring|fall|autumn|winter)\s+(?:of\s+)?(20\d{2})\b", text, re.I)
-        }
-        | {
-            f"{season.lower().replace('autumn', 'fall')} {year}"
-            for year, season in re.findall(r"\b(20\d{2})\s+(summer|spring|fall|autumn|winter)\b", text, re.I)
-        }
+_TERM_SEASON_NAMES = ("summer", "spring", "fall", "autumn", "winter")
+_TERM_SEASON_RE = re.compile(r"\b(summer|spring|fall|autumn|winter)\b", re.I)
+_TERM_YEAR_RE = re.compile(r"\b(20\d{2})\b")
+_TERM_WORD_RE = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?")
+_TERM_PAIR_PREFIX_RE = re.compile(
+    r"^\s*(?:[/&,\-]|\band\b)\s*(?:summer|spring|fall|autumn|winter)\b",
+    re.I,
+)
+_TERM_PAIR_SUFFIX_RE = re.compile(
+    r"^\s*(?:(?:summer|spring|fall|autumn|winter)\b\s*(?:[/&,\-]|\band\b)\s*)+$",
+    re.I,
+)
+_TERM_MAX_WORDS_BETWEEN = 4
+
+
+def _season_before_year(between: str) -> bool:
+    rest = between
+    while match := _TERM_PAIR_PREFIX_RE.match(rest):
+        rest = rest[match.end():]
+    if re.search(r"[0-9.!?;\n]", rest):
+        return False
+    words = [word.lower() for word in _TERM_WORD_RE.findall(rest)]
+    return len(words) <= _TERM_MAX_WORDS_BETWEEN and not any(
+        word in _TERM_SEASON_NAMES for word in words
     )
+
+
+def _year_before_season(between: str) -> bool:
+    if _TERM_PAIR_SUFFIX_RE.match(between):
+        return True
+    return not _TERM_WORD_RE.search(between) and not re.search(r"[0-9.!?;\n]", between)
+
+
+def term_values(text):
+    """Return the season and year terms named in a title.
+
+    A season may sit up to four words before its year, as in
+    Summer Software Engineer Intern 2027. Wider gaps stay untagged so an
+    unrelated year does not create a term.
+    """
+    if not isinstance(text, str):
+        return []
+    values = set()
+    for season_match in _TERM_SEASON_RE.finditer(text):
+        season = season_match.group(1).lower().replace("autumn", "fall")
+        for year_match in _TERM_YEAR_RE.finditer(text):
+            if season_match.end() <= year_match.start():
+                between = text[season_match.end():year_match.start()]
+                paired = _season_before_year(between)
+            elif year_match.end() <= season_match.start():
+                between = text[year_match.end():season_match.start()]
+                paired = _year_before_season(between)
+            else:
+                paired = False
+            if paired:
+                values.add(f"{season} {year_match.group(1)}")
+    return sorted(values)
