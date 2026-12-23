@@ -5,11 +5,13 @@ import pytest
 from internharness.tags import MAX_DESCRIPTION_CHARS, MAX_EV_CHARS, html_to_text, model_tagger, tag_posting
 
 
-def assert_valid_quotes(tags, title, text):
+def assert_valid_quotes(tags, title, text, location=""):
     for key, entry in tags.items():
         ev = entry["ev"]
         assert 1 <= len(ev) <= MAX_EV_CHARS, f"{key} ev too long: {len(ev)}"
-        assert ev in text or ev in title, f"{key} ev not verbatim substring: {ev!r}"
+        assert ev in text or ev in title or ev in location, (
+            f"{key} ev not verbatim substring: {ev!r}"
+        )
         assert entry["src"] == "rules"
 
 
@@ -265,3 +267,77 @@ def test_visa_rules_leave_non_statements_untagged(text):
 def test_explicit_sponsorship_answer_beats_opt_cpt_acceptance():
     text = "We welcome applicants eligible under CPT or OPT. This is not a position for which sponsorship will be provided."
     assert tag_posting("Intern", text)["sponsorship"]["v"] == "not_offered"
+
+
+@pytest.mark.parametrize("location", [
+    "Remote",
+    "Fully Remote",
+    "100% Remote",
+    "Remote - US",
+    "Remote, United States",
+    "Remote (US)",
+    "US Remote",
+    "United States - Remote",
+    "Remote-MO",
+    "Remote, California",
+    "Remote California",
+    "Remote Austin, TX",
+    "San Francisco, CA (Remote)",
+    "Austin, TX / Remote",
+    "Austin, TX - Remote",
+    "Remote; US",
+    "Work from home",
+])
+def test_remote_location_tags_work_mode(location):
+    text = "Build tools with the team."
+    tags = tag_posting("Software Engineering Intern", text, location)
+    assert tags["work_mode"]["v"] == "remote"
+    assert_valid_quotes(tags, "Software Engineering Intern", text, location)
+
+
+@pytest.mark.parametrize("location", [
+    "Remote Sensing Lab, Austin, TX",
+    "Remote Sensing",
+    "Remote Operations Center, Austin, TX",
+    "Remote Control Systems, Austin, TX",
+    "123 Remote Road, Austin, TX",
+    "Not Remote",
+    "Non-remote",
+    "Austin, TX",
+    "Hybrid Cloud Lab, Austin, TX",
+    "Onsite parking, Austin, TX",
+])
+def test_location_place_names_and_negations_stay_untagged(location):
+    tags = tag_posting("Software Engineering Intern", "Build tools.", location)
+    assert "work_mode" not in tags
+
+
+@pytest.mark.parametrize(("location", "value"), [
+    ("Dublin, OH / Hybrid", "hybrid"),
+    ("Austin, TX (Hybrid)", "hybrid"),
+    ("Paris, TX (Onsite)", "onsite"),
+])
+def test_hybrid_and_onsite_locations_tag_work_mode(location, value):
+    tags = tag_posting("Software Engineering Intern", "Build tools.", location)
+    assert tags["work_mode"]["v"] == value
+    assert_valid_quotes(tags, "Software Engineering Intern", "Build tools.", location)
+
+
+@pytest.mark.parametrize("location", ["Remote or Hybrid", "Hybrid/Remote", "Remote or Onsite"])
+def test_mixed_location_work_modes_stay_untagged(location):
+    tags = tag_posting("Software Engineering Intern", "Build tools.", location)
+    assert "work_mode" not in tags
+
+
+def test_remote_location_conflicts_with_hybrid_description():
+    tags = tag_posting(
+        "Software Engineering Intern", "This is a hybrid role in Seattle, WA.", "Remote - US"
+    )
+    assert "work_mode" not in tags
+
+
+def test_remote_location_agrees_with_remote_description():
+    text = "This is a fully remote internship. You will build remote sensing models."
+    tags = tag_posting("Software Engineering Intern", text, "Remote - US")
+    assert tags["work_mode"] == {"v": "remote", "src": "rules", "ev": "Remote - US"}
+    assert_valid_quotes(tags, "Software Engineering Intern", text, "Remote - US")

@@ -766,3 +766,36 @@ def test_rule_changes_retag_stored_descriptions_without_new_requests():
 
     _, _, again = run(output)
     assert again["retagged"] == 0
+
+
+def test_remote_location_tags_work_mode_when_description_is_silent():
+    board = "greenhouse:acme"
+    now = "2026-12-18T07:00:00Z"
+    remote = _posting(
+        board, "greenhouse", "1", "Software Intern", "https://example.com/gh/1"
+    ) | {"location": "Remote - US"}
+    placeholder = _posting(
+        board, "greenhouse", "2", "Data Intern", "https://example.com/gh/2"
+    ) | {"location": "2 Locations", "us_flag": "Unknown"}
+    state = apply_poll(
+        empty_state(), [_poll_result(board, "greenhouse", [remote, placeholder])], observed_at=now
+    )
+    text = "Build tools with the team."
+    cache = {}
+    for posting in (remote, placeholder):
+        record = state["postings"][posting["id"]]
+        record.update(enriched_listing_hash=record["listing_hash"], detail_checked_at=now)
+        cache[posting["id"]] = {"text": text, "sha256": sha256_text(text)}
+    state["postings"][placeholder["id"]]["detail_location"] = "Remote - US"
+
+    def unexpected_request(request):
+        raise AssertionError(f"unexpected request: {request.url}")
+
+    output, _, summary = asyncio.run(enrich_state(
+        state, cache, observed_at=now, max_requests=0,
+        transport=httpx.MockTransport(unexpected_request),
+    ))
+    assert summary["requests"] == 0
+    for posting in (remote, placeholder):
+        tag = output["postings"][posting["id"]]["tags"]["work_mode"]
+        assert tag == {"v": "remote", "src": "rules", "ev": "Remote - US"}
