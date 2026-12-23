@@ -28,10 +28,14 @@ def _make_feed_row(**overrides):
     return row
 
 
-def _make_feed(postings):
+def _term_tag(value, evidence):
+    return {"term": {"v": value, "src": "rules", "ev": evidence}}
+
+
+def _make_feed(postings, generated_at="2026-12-18T08:46:20Z"):
     return {
         "meta": {
-            "generated_at": "2026-12-18T08:46:20Z",
+            "generated_at": generated_at,
             "boards_ok": {"ashby": 1, "workday": 1},
             "boards_total": {"ashby": 1, "workday": 1},
         },
@@ -67,6 +71,80 @@ def test_build_site_feed_filters_foreign_unknown_and_non_tech():
     assert by_id["ashby:acme:us-ee"]["states"] == ["CA"]
     assert "ats" not in by_id["ashby:acme:us-swe"]
     assert "role_family" not in by_id["ashby:acme:us-swe"]
+
+
+def test_build_site_feed_drops_past_terms_and_keeps_spring_2027():
+    rows = [
+        _make_feed_row(id="ashby:acme:summer-2026", term_guess="summer 2026"),
+        _make_feed_row(id="ashby:acme:fall-2026", term_guess="fall 2026"),
+        _make_feed_row(id="ashby:acme:winter-2026", term_guess="winter 2026"),
+        _make_feed_row(
+            id="ashby:acme:tagged-fall-2026",
+            term_guess="summer 2027",
+            tags=_term_tag("fall_2026", "Fall 2026"),
+            tag_status="rules",
+        ),
+        _make_feed_row(
+            id="ashby:acme:unknown-tag-fall-guess",
+            term_guess="fall 2026",
+            tags=_term_tag("unknown", "Term not stated"),
+            tag_status="rules",
+        ),
+        _make_feed_row(id="ashby:acme:spring-2027", term_guess="spring 2027"),
+        _make_feed_row(id="ashby:acme:winter-2027", term_guess="winter_2027"),
+        _make_feed_row(
+            id="ashby:acme:tagged-spring-2027",
+            term_guess="fall 2026",
+            tags=_term_tag("spring_2027", "Spring 2027"),
+            tag_status="rules",
+        ),
+        _make_feed_row(id="ashby:acme:no-term", term_guess=None),
+        _make_feed_row(
+            id="ashby:acme:unknown-term",
+            term_guess=None,
+            tags=_term_tag("unknown", "Term not stated"),
+            tag_status="rules",
+        ),
+    ]
+
+    slim = build_site_feed(_make_feed(rows, generated_at="2026-12-01T12:00:00Z"))
+
+    assert {row["id"] for row in slim["postings"]} == {
+        "ashby:acme:spring-2027",
+        "ashby:acme:winter-2027",
+        "ashby:acme:tagged-spring-2027",
+        "ashby:acme:no-term",
+        "ashby:acme:unknown-term",
+    }
+
+
+def test_build_site_feed_term_boundaries_use_eastern_generated_date():
+    rows = [
+        _make_feed_row(id="ashby:acme:fall-2026", term_guess="fall 2026"),
+        _make_feed_row(id="ashby:acme:winter-2027", term_guess="winter 2027"),
+        _make_feed_row(id="ashby:acme:spring-2027", term_guess="spring 2027"),
+    ]
+
+    def kept_ids(generated_at):
+        slim = build_site_feed(_make_feed(rows, generated_at=generated_at))
+        return {row["id"] for row in slim["postings"]}
+
+    # 04:30 UTC on 1 December is still 30 November in Eastern time.
+    assert kept_ids("2026-12-01T04:30:00Z") == {
+        "ashby:acme:fall-2026",
+        "ashby:acme:winter-2027",
+        "ashby:acme:spring-2027",
+    }
+    assert kept_ids("2026-12-01T05:30:00Z") == {
+        "ashby:acme:winter-2027",
+        "ashby:acme:spring-2027",
+    }
+    # Winter 2027 ends before Spring 2027, so March drops only winter.
+    assert kept_ids("2027-03-01T04:30:00Z") == {
+        "ashby:acme:winter-2027",
+        "ashby:acme:spring-2027",
+    }
+    assert kept_ids("2027-03-01T05:30:00Z") == {"ashby:acme:spring-2027"}
 
 
 def test_workday_n_locations_uses_cached_detail_location_and_persists_across_repoll():
