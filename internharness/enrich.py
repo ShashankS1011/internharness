@@ -407,9 +407,25 @@ def extract_workday_detail_fields(payload, *, observed_at: datetime | None = Non
     return fields
 
 
+def _tagging_location(rec: dict):
+    """Location text for work mode tagging, preferring detail text over a placeholder."""
+    location = rec["posting"].get("location", "")
+    if not is_placeholder_location(location):
+        return location
+    detail_location = rec.get("detail_location")
+    if isinstance(detail_location, str) and not is_placeholder_location(detail_location):
+        return detail_location
+    extra = rec["posting"].get("site_locations") or rec.get("workday_site_locations")
+    if isinstance(extra, (list, tuple)):
+        return [item for item in extra if isinstance(item, str) and not is_placeholder_location(item)]
+    return location
+
+
 def _apply_tags_to_record(rec: dict, text: str, *, sha: str, lhash: str, timestamp: str) -> None:
     if rec.get("tag_status") != "reviewed":
-        rec["tags"] = tag_posting(rec["posting"].get("title", ""), text)
+        rec["tags"] = tag_posting(
+            rec["posting"].get("title", ""), text, _tagging_location(rec)
+        )
         rec["tag_status"] = "rules"
         rec["tags_version"] = TAGS_VERSION
     rec["enriched_at"] = timestamp

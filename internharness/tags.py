@@ -10,7 +10,7 @@ from html.parser import HTMLParser
 MAX_DESCRIPTION_CHARS = 20_000
 MAX_EV_CHARS = 140
 # Bump when the rules change, so enrich re-tags stored descriptions.
-TAGS_VERSION = 2
+TAGS_VERSION = 3
 
 TAG_KEYS = ("citizenship", "sponsorship", "class_years", "degree", "term", "work_mode")
 TAG_SOURCES = frozenset({"rules", "model", "reviewed"})
@@ -752,6 +752,59 @@ _WORK_MODE_ONSITE_RE = re.compile(
     re.I,
 )
 
+# A location field states the work mode directly ("Remote", "Remote - US",
+# "Austin, TX (Remote)", "Dublin, OH / Hybrid"), so the mode word must anchor a
+# location segment: at its start or end, in parentheses, or next to a separator.
+# That keeps facility and place names such as "Remote Sensing Lab",
+# "Remote Operations Center", and "123 Remote Road" from counting as remote work.
+_LOCATION_SEGMENT_SPLIT_RE = re.compile(r"[;|•·\n]+")
+_LOCATION_MODE_TOKENS = {
+    "remote": r"(?:(?:100%|fully|entirely)\s+)?remote(?:\s+work)?|work\s+from\s+home|wfh",
+    "hybrid": r"hybrid",
+    "onsite": r"on[-\s]?site|onsite|in[-\s]office|in[-\s]person",
+}
+_LOCATION_MODE_FALSE_FOLLOWERS = (
+    r"sensing|control|access|desktop|server|monitoring|operations?|road|street|avenue|"
+    r"drive|lane|creek|village|lab|center|centre|facility|cloud|electric|vehicle|"
+    r"propulsion|power|energy|architecture|engine|systems?|learning|parking|gym|cafeteria"
+)
+
+
+def _location_mode_re(token: str) -> re.Pattern:
+    return re.compile(
+        # Segment starts with the mode: "Remote", "Remote - US", "Remote, California",
+        # "Remote in the US", "Hybrid or Remote", "Onsite in Austin".
+        rf"^\s*(?:{token})(?:\s*(?:$|[)\].,;:!?]|[-–—/:,(])"
+        rf"|\s+(?:in|within|from|based|or|and|only|first|eligible|friendly|options?|role|position|"
+        rf"internship|job|us|usa|u\.s\.a?\.?|united\s+states|global|worldwide|anywhere)\b"
+        # "Remote California" / "Remote CA", but not "Remote Sensing".
+        rf"|\s+(?!{_LOCATION_MODE_FALSE_FOLLOWERS}\b)"
+        rf"(?-i:[A-Z]{{2}}\b|[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?"
+        rf"(?:\s*,\s*(?:[A-Z]{{2}}|US|USA))?\s*$))"
+        # Parenthetical marker anywhere: "San Francisco, CA (Remote)".
+        rf"|\(\s*(?:{token})\s*\)"
+        # Segment ends with the mode after a separator or choice word:
+        # "Austin, TX / Remote", "US - Remote", "Hybrid or Remote".
+        rf"|(?:[-–—/:,]\s*|\b(?:or|and)\s+)(?:{token})\s*[)\].]*\s*$"
+        # Geographic scope before the mode: "US Remote", "California Remote".
+        rf"|^\s*(?:us|usa|u\.s\.a?\.?|united\s+states|global|worldwide|"
+        rf"(?-i:[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?|[A-Z]{{2,}}))\s+(?:{token})\s*$",
+        re.I,
+    )
+
+
+_LOCATION_WORK_MODE_RES = {
+    mode: _location_mode_re(token) for mode, token in _LOCATION_MODE_TOKENS.items()
+}
+_LOCATION_MODE_NEG_RES = {
+    mode: re.compile(
+        rf"\b(?:not|no|never|non)[-\s]+(?:a\s+)?(?:{token})\b"
+        rf"|\b(?:{token})\s+(?:work\s+)?(?:is\s+)?not\s+(?:available|offered|an?\s+option)\b",
+        re.I,
+    )
+    for mode, token in _LOCATION_MODE_TOKENS.items()
+}
+
 
 def _iter_sectioned_segments(text: str):
     """Yield (section, offset, segment_text) tracking preferred/required headings."""
@@ -1159,8 +1212,38 @@ def _tag_term(title: str, text: str) -> dict | None:
     return None
 
 
-def _tag_work_mode(title: str, text: str) -> dict | None:
+def _normalize_locations(location) -> tuple[str, ...]:
+    if isinstance(location, str):
+        return (location,) if location.strip() else ()
+    if isinstance(location, (list, tuple)):
+        return tuple(item for item in location if isinstance(item, str) and item.strip())
+    return ()
+
+
+def _location_work_mode_hits(location) -> list[tuple[str, str]]:
+    """Work mode hits stated by the location field itself, with verbatim evidence."""
     hits: list[tuple[str, str]] = []
+    for raw in _normalize_locations(location):
+        for segment in _LOCATION_SEGMENT_SPLIT_RE.split(raw):
+            segment = segment.strip()
+            if not segment:
+                continue
+            for mode, pattern in _LOCATION_WORK_MODE_RES.items():
+                if _LOCATION_MODE_NEG_RES[mode].search(segment):
+                    continue
+                match = pattern.search(segment)
+                if not match:
+                    continue
+                evidence = segment if len(segment) <= MAX_EV_CHARS else match.group(0).strip()
+                if evidence and len(evidence) <= MAX_EV_CHARS:
+                    hits.append((mode, evidence))
+    return hits
+
+
+def _tag_work_mode(title: str, text: str, location="") -> dict | None:
+    # Location evidence comes first so an agreeing description keeps the
+    # shorter location quote, while a conflicting mode still cancels the tag.
+    hits: list[tuple[str, str]] = _location_work_mode_hits(location)
     for source in (title, text):
         if not source:
             continue
@@ -1191,10 +1274,15 @@ def _tag_work_mode(title: str, text: str) -> dict | None:
     return {"v": val, "src": "rules", "ev": ev}
 
 
-def tag_posting(title: str, description: str) -> dict:
-    """Produce feed-shaped rule tags with <= 140-char verbatim quotes from title or description."""
+def tag_posting(title: str, description: str, location="") -> dict:
+    """Produce feed-shaped rule tags with <= 140-char verbatim quotes.
+
+    Quotes come from the title or description, except work mode, which may
+    also quote the location field when the location states the mode.
+    """
     title = title or ""
     text = description or ""
+    locations = _normalize_locations(location)
     tags: dict = {}
     extractors = (
         ("citizenship", _tag_citizenship),
@@ -1202,7 +1290,6 @@ def tag_posting(title: str, description: str) -> dict:
         ("class_years", _tag_class_years),
         ("degree", _tag_degree),
         ("term", _tag_term),
-        ("work_mode", _tag_work_mode),
     )
     for key, fn in extractors:
         entry = fn(title, text)
@@ -1212,6 +1299,13 @@ def tag_posting(title: str, description: str) -> dict:
         if not ev or len(ev) > MAX_EV_CHARS or (ev not in text and ev not in title):
             continue
         tags[key] = entry
+    work_mode = _tag_work_mode(title, text, locations)
+    if work_mode is not None:
+        ev = work_mode["ev"]
+        if ev and len(ev) <= MAX_EV_CHARS and (
+            ev in text or ev in title or any(ev in item for item in locations)
+        ):
+            tags["work_mode"] = work_mode
     return tags
 
 
