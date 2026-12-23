@@ -103,6 +103,7 @@ const state = {
   onboardingStep: 0,
   onboardingDraft: cleanPreferences(),
   onboardingReturnFocus: null,
+  onboardingIsEdit: false,
   statePickerQuery: "",
 };
 
@@ -115,6 +116,7 @@ const els = {
   navMyList: document.getElementById("nav-mylist"),
   navMyListCount: document.getElementById("nav-mylist-count"),
   actionsMenu: document.getElementById("actions-menu"),
+  actionsMenuTrigger: document.getElementById("actions-menu-trigger"),
   copyLinkBtn: document.getElementById("copy-link-btn"),
   showHiddenWrap: document.getElementById("show-hidden-wrap"),
   toggleShowHidden: document.getElementById("toggle-show-hidden"),
@@ -124,6 +126,7 @@ const els = {
   menuImportJson: document.getElementById("menu-import-json"),
   shortlistLink: document.getElementById("shortlist-link"),
 
+  globalStatus: document.getElementById("global-status"),
   storageWarning: document.getElementById("storage-warning"),
   errorBanner: document.getElementById("error-banner"),
   errorTitle: document.getElementById("error-title"),
@@ -178,6 +181,7 @@ const els = {
   showMoreExcluded: document.getElementById("show-more-excluded"),
 
   myListView: document.getElementById("mylist-view"),
+  myListPanel: document.getElementById("mylist-panel"),
   subtabs: Array.from(document.querySelectorAll(".subtab")),
   tabCountActive: document.getElementById("tab-count-active"),
   tabCountSaved: document.getElementById("tab-count-saved"),
@@ -201,7 +205,54 @@ const els = {
   onboardingContent: document.getElementById("onboarding-content"),
   onboardingBack: document.getElementById("onboarding-back"),
   onboardingNext: document.getElementById("onboarding-next"),
+  agentHeading: document.getElementById("agent-heading"),
 };
+
+let cardIdCounter = 0;
+
+// Announce an action result that has no visible home in the current view,
+// such as copying a link or importing from the header menu while on the feed.
+function announceStatus(message) {
+  els.globalStatus.textContent = "";
+  requestAnimationFrame(() => {
+    els.globalStatus.textContent = message;
+  });
+}
+
+// Single choice button groups follow the radio pattern: one tab stop,
+// arrow keys move and select, and the checked state is announced.
+function makeSingleChoiceGroup(container, label) {
+  container.setAttribute("role", "radiogroup");
+  if (label) container.setAttribute("aria-label", label);
+  const buttons = Array.from(container.querySelectorAll("button"));
+  const sync = (selected) => {
+    for (const btn of buttons) {
+      const checked = btn === selected;
+      btn.setAttribute("role", "radio");
+      btn.setAttribute("aria-checked", String(checked));
+      btn.removeAttribute("aria-pressed");
+      btn.tabIndex = checked ? 0 : -1;
+    }
+  };
+  sync(buttons.find((btn) => btn.getAttribute("aria-pressed") === "true" || btn.getAttribute("aria-checked") === "true") || buttons[0]);
+  for (const btn of buttons) {
+    btn.addEventListener("click", () => sync(btn));
+  }
+  container.addEventListener("keydown", (e) => {
+    const index = buttons.indexOf(document.activeElement);
+    if (index === -1) return;
+    let next = null;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") next = buttons[(index + 1) % buttons.length];
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = buttons[(index - 1 + buttons.length) % buttons.length];
+    else if (e.key === "Home") next = buttons[0];
+    else if (e.key === "End") next = buttons[buttons.length - 1];
+    if (next) {
+      e.preventDefault();
+      next.focus();
+      next.click();
+    }
+  });
+}
 
 function init() {
   els.repoFooterLink.href = `https://github.com/${REPO}`;
@@ -240,13 +291,13 @@ function init() {
 
 function updateStorageWarning(customMsg = "") {
   if (customMsg) {
-    els.storageWarning.textContent = customMsg;
     els.storageWarning.hidden = false;
+    els.storageWarning.textContent = customMsg;
     return;
   }
   if (!state.storageOk) {
-    els.storageWarning.textContent = "Local storage is unavailable — your choices will last for this session only.";
     els.storageWarning.hidden = false;
+    els.storageWarning.textContent = "Local storage is unavailable — your choices will last for this session only.";
   } else {
     els.storageWarning.hidden = true;
   }
@@ -423,8 +474,10 @@ function syncControlsFromFilters() {
   els.quickHideApplied.setAttribute("aria-pressed", String(Boolean(state.filters.hideApplied)));
 
   const isBest = state.filters.sort === "best";
-  els.sortNewest.setAttribute("aria-pressed", String(!isBest));
-  els.sortBest.setAttribute("aria-pressed", String(isBest));
+  els.sortNewest.setAttribute("aria-checked", String(!isBest));
+  els.sortNewest.tabIndex = isBest ? -1 : 0;
+  els.sortBest.setAttribute("aria-checked", String(isBest));
+  els.sortBest.tabIndex = isBest ? 0 : -1;
 
   for (const chip of els.filterCategories.querySelectorAll("[data-category]")) {
     chip.setAttribute("aria-pressed", String(state.filters.categories.includes(chip.dataset.category)));
@@ -468,15 +521,23 @@ function countOlderAvailable() {
 
 function applyFiltersAndRender(resetPage = true) {
   if (!state.feedLoaded) return;
+  const activeBeforeRender = document.activeElement;
+  const focusWasInResults = Boolean(
+    activeBeforeRender &&
+    activeBeforeRender.closest &&
+    activeBeforeRender.closest("#today-strip, #posting-list, #excluded-group, #empty-feed, #pagination")
+  );
   const nowMs = Date.now();
   const parsedQuery = parseSearchQuery(state.filters.q);
 
   if (parsedQuery.hint) {
-    els.searchHint.textContent = parsedQuery.hint;
     els.searchHint.hidden = false;
+    els.searchHint.textContent = parsedQuery.hint;
+    els.filterQ.setAttribute("aria-describedby", "search-hint");
   } else {
     els.searchHint.hidden = true;
     els.searchHint.textContent = "";
+    els.filterQ.removeAttribute("aria-describedby");
   }
 
   const { visible, excluded } = computeBoardResults(state.profile, state.filters);
@@ -510,6 +571,12 @@ function applyFiltersAndRender(resetPage = true) {
   renderEarlierGrid(nowMs);
   renderExcluded();
   updateFeedStatusAndPagination();
+  if (
+    focusWasInResults &&
+    (!document.contains(activeBeforeRender) || activeBeforeRender.closest("[hidden]"))
+  ) {
+    els.resultsStatus.focus({ preventScroll: true });
+  }
 }
 
 function renderTodayStrip(nowMs) {
@@ -524,6 +591,7 @@ function renderTodayStrip(nowMs) {
   const collapsedLimit = phone.matches ? 2 : 6;
   const limit = state.todayExpanded ? today.length : Math.min(collapsedLimit, today.length);
 
+  els.todayToggleBtn.setAttribute("aria-expanded", String(state.todayExpanded));
   if (today.length > collapsedLimit) {
     els.todayToggleBtn.hidden = false;
     els.todayToggleBtn.textContent = state.todayExpanded
@@ -665,7 +733,7 @@ function createPostingLink(row, eligibility, closed = false) {
   link.target = "_blank";
   link.rel = "noopener noreferrer";
   link.textContent = closed ? "Original link ↗" : canApply ? "Apply ↗" : "View posting ↗";
-  link.setAttribute("aria-label", `${link.textContent} · ${row.title} at ${row.company}`);
+  link.setAttribute("aria-label", `${link.textContent} · ${row.title} at ${row.company} (opens in a new tab)`);
   return link;
 }
 
@@ -681,6 +749,7 @@ function createEligibilityLine(row, eligibility) {
     quote.className = "eligibility-quote";
     const summary = document.createElement("summary");
     summary.textContent = `“${eligibility.quote}”`;
+    summary.setAttribute("aria-label", `Eligibility quote: “${eligibility.quote}”`);
     quote.append(summary);
     line.append(quote);
   }
@@ -692,6 +761,10 @@ function createEligibilityLine(row, eligibility) {
     source.target = "_blank";
     source.rel = "noopener noreferrer";
     source.textContent = "from the posting";
+    source.setAttribute(
+      "aria-label",
+      `From the posting, eligibility source for ${row.title} at ${row.company} (opens in a new tab)`
+    );
     line.append(source);
   }
   return line;
@@ -705,6 +778,8 @@ function createPostingListItem({ posting, row, entry, unverifiedReasons, eligibi
     article.classList.add("is-hidden-row");
   }
   article.dataset.id = row.id;
+  cardIdCounter += 1;
+  const cardUid = cardIdCounter;
 
   const top = document.createElement("div");
   top.className = "posting-top";
@@ -735,13 +810,19 @@ function createPostingListItem({ posting, row, entry, unverifiedReasons, eligibi
     const closedBadge = document.createElement("span");
     closedBadge.className = "closed-badge";
     closedBadge.textContent = "Closed";
-    closedBadge.title = "No longer present in the live feed; showing your saved copy.";
+    const closedNote = document.createElement("span");
+    closedNote.className = "sr-only";
+    closedNote.textContent = " (no longer in the live feed; showing your saved copy)";
+    closedBadge.append(closedNote);
     companyRow.append(closedBadge);
   }
 
   const titleEl = document.createElement("h3");
   titleEl.className = "posting-title";
+  titleEl.id = `posting-title-${cardUid}`;
+  titleEl.tabIndex = -1;
   titleEl.textContent = row.title || "Untitled role";
+  article.setAttribute("aria-labelledby", titleEl.id);
 
   heading.append(companyRow, titleEl);
   top.append(heading);
@@ -792,6 +873,10 @@ function createPostingListItem({ posting, row, entry, unverifiedReasons, eligibi
   more.className = "posting-more";
   const moreSummary = document.createElement("summary");
   moreSummary.textContent = "Posting details";
+  moreSummary.setAttribute(
+    "aria-label",
+    `Posting details for ${row.title || "Untitled role"} at ${row.company || "Unknown company"}`
+  );
   more.append(moreSummary);
 
   const freshnessChip = getFreshnessChip(posting || row, nowMs);
@@ -805,6 +890,7 @@ function createPostingListItem({ posting, row, entry, unverifiedReasons, eligibi
 
     const evidenceBox = document.createElement("div");
     evidenceBox.className = "evidence-box";
+    evidenceBox.id = `evidence-${cardUid}`;
     evidenceBox.hidden = true;
     let activeChipKey = null;
 
@@ -820,8 +906,13 @@ function createPostingListItem({ posting, row, entry, unverifiedReasons, eligibi
       unvBtn.type = "button";
       unvBtn.className = "chip chip--unverified";
       unvBtn.setAttribute("aria-expanded", "false");
+      unvBtn.setAttribute("aria-controls", evidenceBox.id);
       const reasonList = unverifiedReasons.join(", ");
       unvBtn.textContent = "Unverified";
+      unvBtn.setAttribute(
+        "aria-label",
+        `Unverified eligibility for ${row.title || "Untitled role"} at ${row.company || "Unknown company"}: ${unverifiedReasons.join(", ")}`
+      );
       unvBtn.title = `Unverified for your preferences: ${reasonList}`;
       unvBtn.addEventListener("click", () => {
         toggleEvidencePanel(chipsRow, evidenceBox, unvBtn, "__unverified__", () => {
@@ -857,7 +948,12 @@ function createPostingListItem({ posting, row, entry, unverifiedReasons, eligibi
       btn.type = "button";
       btn.className = `chip chip--${chip.tone}`;
       btn.setAttribute("aria-expanded", "false");
+      btn.setAttribute("aria-controls", evidenceBox.id);
       btn.textContent = chip.label;
+      btn.setAttribute(
+        "aria-label",
+        `${chip.label} details for ${row.title || "Untitled role"} at ${row.company || "Unknown company"}`
+      );
       btn.title = chip.ev
         ? `[${chip.src}] "${chip.ev}" (click/tap for details)`
         : `[${chip.src}] (click/tap for details)`;
@@ -888,6 +984,10 @@ function createPostingListItem({ posting, row, entry, unverifiedReasons, eligibi
           reportChipLink.target = "_blank";
           reportChipLink.rel = "noopener noreferrer";
           reportChipLink.textContent = "Report this tag ↗";
+          reportChipLink.setAttribute(
+            "aria-label",
+            `Report this tag for ${row.title || "Untitled role"} at ${row.company || "Unknown company"} (opens in a new tab)`
+          );
 
           actions.append(hint, reportChipLink);
           evidenceBox.replaceChildren(head, quote, actions);
@@ -930,6 +1030,10 @@ function createPostingListItem({ posting, row, entry, unverifiedReasons, eligibi
   saveBtn.className = "action-btn";
   saveBtn.setAttribute("aria-pressed", String(isSaved));
   saveBtn.textContent = isSaved ? "Saved" : "Save";
+  saveBtn.setAttribute(
+    "aria-label",
+    `${saveBtn.textContent} ${row.title || "Untitled role"} at ${row.company || "Unknown company"}`
+  );
   saveBtn.dataset.action = "save";
   saveBtn.addEventListener("click", () => {
     handleMark(row, isSaved ? null : "saved", saveBtn.dataset.action);
@@ -941,6 +1045,10 @@ function createPostingListItem({ posting, row, entry, unverifiedReasons, eligibi
   appliedBtn.className = "action-btn is-applied";
   appliedBtn.setAttribute("aria-pressed", String(isApplied));
   appliedBtn.textContent = isApplied && entry.appliedAt ? `Applied (${entry.appliedAt})` : "Applied";
+  appliedBtn.setAttribute(
+    "aria-label",
+    `${appliedBtn.textContent} ${row.title || "Untitled role"} at ${row.company || "Unknown company"}`
+  );
   appliedBtn.dataset.action = "applied";
   appliedBtn.addEventListener("click", () => {
     handleMark(row, isApplied ? null : "applied", appliedBtn.dataset.action);
@@ -961,6 +1069,10 @@ function createPostingListItem({ posting, row, entry, unverifiedReasons, eligibi
         state.tracker = updateEntryAppliedDate(state.tracker, row.id, dateInput.value);
         persistTracker();
         renderMyList();
+        const replacement = els.myListList.querySelector(
+          `article[data-id="${CSS.escape(row.id)}"] .applied-date-input`
+        );
+        if (replacement) replacement.focus({ preventScroll: true });
       }
     });
     dateWrap.append(dateInput);
@@ -972,6 +1084,10 @@ function createPostingListItem({ posting, row, entry, unverifiedReasons, eligibi
   hideBtn.className = "action-btn";
   hideBtn.setAttribute("aria-pressed", String(isHidden));
   hideBtn.textContent = isHidden ? "Unhide" : "Hide";
+  hideBtn.setAttribute(
+    "aria-label",
+    `${hideBtn.textContent} ${row.title || "Untitled role"} at ${row.company || "Unknown company"}`
+  );
   hideBtn.dataset.action = "hide";
   hideBtn.addEventListener("click", () => {
     handleMark(row, isHidden ? null : "hidden", hideBtn.dataset.action);
@@ -984,6 +1100,10 @@ function createPostingListItem({ posting, row, entry, unverifiedReasons, eligibi
   reportLink.target = "_blank";
   reportLink.rel = "noopener noreferrer";
   reportLink.textContent = "Report wrong tag";
+  reportLink.setAttribute(
+    "aria-label",
+    `Report wrong tag for ${row.title || "Untitled role"} at ${row.company || "Unknown company"} (opens in a new tab)`
+  );
 
   more.append(reportLink);
   actions.append(createPostingLink(row, eligibility, closed), trackerBtns);
@@ -995,14 +1115,23 @@ function createPostingListItem({ posting, row, entry, unverifiedReasons, eligibi
 
 /* --- Onboarding (4-step interactive flow) --- */
 
+function setBackgroundInert(inert) {
+  for (const el of document.querySelectorAll("body > header, body > main, body > footer, body > .skip-link")) {
+    el.inert = inert;
+  }
+}
+
 function openOnboarding(triggerEl) {
   state.onboardingOpen = true;
   state.onboardingStep = 0;
   state.onboardingDraft = cleanPreferences(state.profile);
   state.onboardingReturnFocus = triggerEl || els.editPrefsBtn;
+  state.onboardingIsEdit = state.preferencesCompleted;
+  els.onboardingSkip.textContent = state.onboardingIsEdit ? "Cancel" : "Skip";
   state.statePickerQuery = "";
   els.onboardingOverlay.hidden = false;
   document.body.classList.add("modal-open");
+  setBackgroundInert(true);
   renderOnboardingStep();
 }
 
@@ -1025,6 +1154,7 @@ function closeOnboarding({ save = false, skip = false } = {}) {
   state.onboardingOpen = false;
   els.onboardingOverlay.hidden = true;
   document.body.classList.remove("modal-open");
+  setBackgroundInert(false);
   updatePreferencesPill();
   if (state.feedLoaded) {
     applyFiltersAndRender(true);
@@ -1055,8 +1185,6 @@ function renderOnboardingStep() {
     const dot = els.onboardingDots[i];
     dot.classList.toggle("is-active", i === step);
     dot.classList.toggle("is-done", i < step);
-    if (i === step) dot.setAttribute("aria-current", "step");
-    else dot.removeAttribute("aria-current");
   }
 
   const draft = state.onboardingDraft;
@@ -1068,6 +1196,8 @@ function renderOnboardingStep() {
     els.onboardingSubtitle.textContent = "Pick as many as you want, or leave blank to see all US tech internships.";
     const grid = document.createElement("div");
     grid.className = "ob-role-grid";
+    grid.setAttribute("role", "group");
+    grid.setAttribute("aria-label", "Role categories");
     for (const cat of CATEGORIES) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -1095,6 +1225,7 @@ function renderOnboardingStep() {
     const yrSection = document.createElement("div");
     const yrLabel = document.createElement("p");
     yrLabel.className = "ob-section-label";
+    yrLabel.id = "ob-grad-year-label";
     yrLabel.textContent = "Graduation year";
     const yrRow = document.createElement("div");
     yrRow.className = "ob-pill-row";
@@ -1116,11 +1247,14 @@ function renderOnboardingStep() {
       });
       yrRow.append(btn);
     }
+    makeSingleChoiceGroup(yrRow);
+    yrRow.setAttribute("aria-labelledby", yrLabel.id);
     yrSection.append(yrLabel, yrRow);
 
     const degSection = document.createElement("div");
     const degLabel = document.createElement("p");
     degLabel.className = "ob-section-label";
+    degLabel.id = "ob-degree-label";
     degLabel.textContent = "Degree level";
     const degRow = document.createElement("div");
     degRow.className = "ob-pill-row";
@@ -1143,6 +1277,8 @@ function renderOnboardingStep() {
       });
       degRow.append(btn);
     }
+    makeSingleChoiceGroup(degRow);
+    degRow.setAttribute("aria-labelledby", degLabel.id);
     degSection.append(degLabel, degRow);
     content.append(yrSection, degSection);
   } else if (step === 2) {
@@ -1173,6 +1309,7 @@ function renderOnboardingStep() {
       });
       list.append(btn);
     }
+    makeSingleChoiceGroup(list, "Work authorization");
     content.append(list);
   } else {
     els.onboardingTitle.textContent = "Where in the US?";
@@ -1198,6 +1335,13 @@ function renderOnboardingStep() {
 
     const stateGrid = document.createElement("div");
     stateGrid.className = "ob-state-grid";
+    stateGrid.setAttribute("role", "group");
+    stateGrid.setAttribute("aria-label", "US states");
+
+    const stateStatus = document.createElement("p");
+    stateStatus.className = "ob-state-status";
+    stateStatus.setAttribute("role", "status");
+    stateStatus.hidden = true;
 
     const orderedStates = [
       ...POPULAR_STATES,
@@ -1225,6 +1369,9 @@ function renderOnboardingStep() {
         frag.append(chip);
       }
       stateGrid.replaceChildren(frag);
+      const noMatch = stateGrid.childElementCount === 0;
+      stateStatus.hidden = !noMatch;
+      stateStatus.textContent = noMatch ? "No states match that filter." : "";
     }
 
     searchInput.addEventListener("input", () => {
@@ -1232,7 +1379,7 @@ function renderOnboardingStep() {
       renderStateChips();
     });
     renderStateChips();
-    statePicker.append(searchInput, stateGrid);
+    statePicker.append(searchInput, stateStatus, stateGrid);
 
     for (const opt of whereOpts) {
       const btn = document.createElement("button");
@@ -1253,6 +1400,7 @@ function renderOnboardingStep() {
       });
       list.append(btn);
     }
+    makeSingleChoiceGroup(list, "Location preference");
     content.append(list, statePicker);
   }
 
@@ -1283,6 +1431,7 @@ function handleMark(row, nextStatus, action) {
   const replacement = view.querySelector(`article[data-id="${CSS.escape(row.id)}"] [data-action="${action}"]`);
   if (replacement) replacement.focus({ preventScroll: true });
   else if (state.view === "mylist") els.subtabs.find((button) => button.dataset.tab === state.myListTab)?.focus();
+  else els.resultsStatus.focus({ preventScroll: true });
 }
 
 function updateTrackerCountsUI() {
@@ -1309,6 +1458,10 @@ function renderViewVisibility() {
     els.navFeed.removeAttribute("aria-current");
     renderMyList();
   }
+  const active = document.activeElement;
+  if (active && active !== document.body && active.closest && active.closest("[hidden]")) {
+    (isFeed ? els.navFeed : els.navMyList).focus({ preventScroll: true });
+  }
 }
 
 function renderMyList() {
@@ -1316,6 +1469,8 @@ function renderMyList() {
     const active = btn.dataset.tab === state.myListTab;
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-selected", String(active));
+    btn.tabIndex = active ? 0 : -1;
+    if (active) els.myListPanel.setAttribute("aria-labelledby", btn.id);
   }
 
   const items = getMyListItems(state.tracker, state.liveById, state.myListTab);
@@ -1354,8 +1509,15 @@ function renderMyList() {
 }
 
 function showMyListFeedback(message) {
-  els.myListFeedback.textContent = message;
+  if (state.view !== "mylist") {
+    announceStatus(message);
+    return;
+  }
   els.myListFeedback.hidden = false;
+  els.myListFeedback.textContent = "";
+  requestAnimationFrame(() => {
+    els.myListFeedback.textContent = message;
+  });
 }
 
 function downloadFile(filename, content, mimeType) {
@@ -1374,9 +1536,7 @@ function handleExportJson() {
   const json = exportTrackerJson(state.tracker);
   const filename = `internharness-my-list-${todayIsoDate()}.json`;
   downloadFile(filename, json, "application/json;charset=utf-8");
-  if (state.view === "mylist") {
-    showMyListFeedback(`Exported ${Object.keys(state.tracker).length} tracked entries as ${filename}.`);
-  }
+  showMyListFeedback(`Exported ${Object.keys(state.tracker).length} tracked entries as ${filename}.`);
 }
 
 function handleExportCsv() {
@@ -1384,9 +1544,7 @@ function handleExportCsv() {
   const csv = exportMyListCsv(items);
   const filename = `internharness-my-list-${todayIsoDate()}.csv`;
   downloadFile(filename, csv, "text/csv;charset=utf-8");
-  if (state.view === "mylist") {
-    showMyListFeedback(`Exported ${items.length} saved/applied postings as ${filename}.`);
-  }
+  showMyListFeedback(`Exported ${items.length} saved/applied postings as ${filename}.`);
 }
 
 async function handleImportJsonFile(inputEl) {
@@ -1406,10 +1564,10 @@ async function handleImportJsonFile(inputEl) {
     updateTrackerCountsUI();
     if (state.view === "mylist") {
       renderMyList();
-      showMyListFeedback(`Imported ${parsed.count} entries (${merged.added} added, ${merged.updated} updated).`);
     } else {
       applyFiltersAndRender(false);
     }
+    showMyListFeedback(`Imported ${parsed.count} entries (${merged.added} added, ${merged.updated} updated).`);
   } catch {
     showMyListFeedback("Import failed: could not read the selected file.");
   }
@@ -1417,7 +1575,7 @@ async function handleImportJsonFile(inputEl) {
 
 function bindEvents() {
   els.editPrefsBtn.addEventListener("click", () => openOnboarding(els.editPrefsBtn));
-  els.onboardingSkip.addEventListener("click", () => closeOnboarding({ skip: true }));
+  els.onboardingSkip.addEventListener("click", () => closeOnboarding({ skip: !state.onboardingIsEdit }));
   els.onboardingBack.addEventListener("click", () => {
     if (state.onboardingStep > 0) {
       state.onboardingStep--;
@@ -1433,7 +1591,7 @@ function bindEvents() {
     }
   });
   els.onboardingOverlay.addEventListener("click", (e) => {
-    if (e.target === els.onboardingOverlay) closeOnboarding({ skip: true });
+    if (e.target === els.onboardingOverlay) closeOnboarding({ skip: !state.onboardingIsEdit });
   });
 
   // Keyboard handling for onboarding dialog (Escape + Tab focus trap) and utility menu.
@@ -1441,17 +1599,25 @@ function bindEvents() {
     if (state.onboardingOpen) {
       if (e.key === "Escape") {
         e.preventDefault();
-        closeOnboarding({ skip: true });
+        closeOnboarding({ skip: !state.onboardingIsEdit });
         return;
       }
       if (e.key === "Tab") {
         const focusable = Array.from(
-          els.onboardingOverlay.querySelectorAll('button:not([hidden]):not([disabled]), input:not([hidden]):not([disabled]), [tabindex]:not([tabindex="-1"])')
-        );
+          els.onboardingOverlay.querySelectorAll(
+            'a[href]:not([tabindex="-1"]), button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), select:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.getClientRects().length > 0);
         if (focusable.length > 0) {
           const first = focusable[0];
           const last = focusable[focusable.length - 1];
-          if (e.shiftKey && document.activeElement === first) {
+          const inside = els.onboardingOverlay.contains(document.activeElement);
+          if (!inside) {
+            e.preventDefault();
+            (e.shiftKey ? last : first).focus();
+          } else if (document.activeElement === els.onboardingTitle) {
+            // Let the browser move from the heading to the nearest control.
+          } else if (e.shiftKey && document.activeElement === first) {
             e.preventDefault();
             last.focus();
           } else if (!e.shiftKey && document.activeElement === last) {
@@ -1462,11 +1628,21 @@ function bindEvents() {
       }
     } else if (e.key === "Escape" && els.actionsMenu.open) {
       els.actionsMenu.open = false;
+      els.actionsMenuTrigger.focus();
+    } else if (e.key === "Escape" && !els.filterSheet.hidden && els.filterSheet.contains(document.activeElement)) {
+      setFilterSheetOpen(false);
+      els.toggleFiltersBtn.focus();
     }
   });
 
   document.addEventListener("click", (e) => {
     if (els.actionsMenu.open && !els.actionsMenu.contains(e.target)) {
+      els.actionsMenu.open = false;
+    }
+  });
+
+  els.actionsMenu.addEventListener("focusout", (e) => {
+    if (els.actionsMenu.open && e.relatedTarget && !els.actionsMenu.contains(e.relatedTarget)) {
       els.actionsMenu.open = false;
     }
   });
@@ -1485,6 +1661,7 @@ function bindEvents() {
     syncUrlFromState();
     renderViewVisibility();
     applyFiltersAndRender(true);
+    window.scrollTo({ top: 0 });
   });
 
   els.navFeed.addEventListener("click", () => {
@@ -1503,9 +1680,15 @@ function bindEvents() {
     renderViewVisibility();
   });
 
-  els.backToFeedBtn.addEventListener("click", () => els.navFeed.click());
-  els.shortlistLink.addEventListener("click", () => {
+  els.backToFeedBtn.addEventListener("click", () => {
+    els.navFeed.click();
+    els.navFeed.focus();
+  });
+  els.shortlistLink.addEventListener("click", (e) => {
+    e.preventDefault();
     if (state.view === "mylist") els.navFeed.click();
+    els.agentHeading.focus();
+    els.agentHeading.scrollIntoView();
   });
   els.retryBtn.addEventListener("click", () => loadFeed());
 
@@ -1559,7 +1742,8 @@ function bindEvents() {
     applyFilterUpdate();
   });
 
-  // Sort toggle
+  // Sort is a single choice, so it uses the radio keyboard pattern.
+  makeSingleChoiceGroup(els.sortNewest.parentElement);
   els.sortNewest.addEventListener("click", () => {
     state.userChoseSort = true;
     state.filters.sort = "newest";
@@ -1576,7 +1760,10 @@ function bindEvents() {
   els.toggleFiltersBtn.addEventListener("click", () => {
     setFilterSheetOpen(els.filterSheet.hidden);
   });
-  els.closeFiltersBtn.addEventListener("click", () => setFilterSheetOpen(false));
+  els.closeFiltersBtn.addEventListener("click", () => {
+    setFilterSheetOpen(false);
+    els.toggleFiltersBtn.focus();
+  });
 
   els.filterPosted.addEventListener("change", () => {
     const val = els.filterPosted.value;
@@ -1616,16 +1803,21 @@ function bindEvents() {
     state.userChoseSort = false;
     applyFilterUpdate();
   };
+  const resetAndFocusSearch = () => {
+    resetAllFilters();
+    els.filterQ.focus();
+  };
 
-  els.resetFiltersBtn.addEventListener("click", resetAllFilters);
+  els.resetFiltersBtn.addEventListener("click", resetAndFocusSearch);
   els.sheetResetBtn.addEventListener("click", resetAllFilters);
-  els.emptyResetBtn.addEventListener("click", resetAllFilters);
+  els.emptyResetBtn.addEventListener("click", resetAndFocusSearch);
 
   const extendToOlderRoles = () => {
     state.filters.includeOlder = true;
     state.filters.postedWithin = "120";
     state.filters.thisWeek = false;
     applyFilterUpdate();
+    els.resultsStatus.focus();
   };
 
   els.showOlderBtn.addEventListener("click", extendToOlderRoles);
@@ -1637,9 +1829,13 @@ function bindEvents() {
   });
 
   els.showMoreBtn.addEventListener("click", () => {
+    const firstNewIndex = Math.min(state.visibleCount, state.earlierItems.length);
     state.visibleCount = Math.min(state.visibleCount + PAGE_SIZE, state.earlierItems.length);
     renderEarlierGrid(Date.now());
     updateFeedStatusAndPagination();
+    const firstNewTitle = els.postingList.children[firstNewIndex]?.querySelector(".posting-title");
+    if (firstNewTitle) firstNewTitle.focus();
+    else els.resultsStatus.focus();
   });
 
   els.excludedSummary.addEventListener("click", () => {
@@ -1648,8 +1844,12 @@ function bindEvents() {
   });
 
   els.showMoreExcluded.addEventListener("click", () => {
+    const firstNewIndex = Math.min(state.excludedCount, state.excluded.length);
     state.excludedCount += PAGE_SIZE;
     renderExcluded();
+    const firstNewTitle = els.excludedPostings.children[firstNewIndex]?.querySelector(".posting-title");
+    if (firstNewTitle) firstNewTitle.focus();
+    else els.excludedSummary.focus();
   });
 
   els.toggleShowHidden.addEventListener("change", () => {
@@ -1664,6 +1864,7 @@ function bindEvents() {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(url);
         els.copyLinkBtn.textContent = "Copied link!";
+        announceStatus("Link copied.");
         setTimeout(() => {
           els.copyLinkBtn.textContent = "Copy link";
         }, 1600);
@@ -1673,6 +1874,7 @@ function bindEvents() {
       // Fallback below
     }
     els.copyLinkBtn.textContent = "Link in address bar";
+    announceStatus("Copy the link from the address bar.");
     setTimeout(() => {
       els.copyLinkBtn.textContent = "Copy link";
     }, 1800);
@@ -1680,21 +1882,37 @@ function bindEvents() {
 
   els.menuExportJson.addEventListener("click", () => {
     els.actionsMenu.open = false;
+    els.actionsMenuTrigger.focus();
     handleExportJson();
   });
   els.menuExportCsv.addEventListener("click", () => {
     els.actionsMenu.open = false;
+    els.actionsMenuTrigger.focus();
     handleExportCsv();
   });
-  els.menuImportJson.addEventListener("change", () => {
+  els.menuImportJson.addEventListener("change", async () => {
     els.actionsMenu.open = false;
-    handleImportJsonFile(els.menuImportJson);
+    await handleImportJsonFile(els.menuImportJson);
+    els.actionsMenuTrigger.focus();
   });
 
   for (const btn of els.subtabs) {
     btn.addEventListener("click", () => {
       state.myListTab = btn.dataset.tab || "active";
       renderMyList();
+    });
+    btn.addEventListener("keydown", (e) => {
+      const index = els.subtabs.indexOf(btn);
+      let next = null;
+      if (e.key === "ArrowRight") next = els.subtabs[(index + 1) % els.subtabs.length];
+      else if (e.key === "ArrowLeft") next = els.subtabs[(index - 1 + els.subtabs.length) % els.subtabs.length];
+      else if (e.key === "Home") next = els.subtabs[0];
+      else if (e.key === "End") next = els.subtabs[els.subtabs.length - 1];
+      if (next) {
+        e.preventDefault();
+        next.focus();
+        next.click();
+      }
     });
   }
 

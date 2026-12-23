@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <a class="skip-link" href="#main-content">Skip to postings</a>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
 
   <header class="site-header">
     <div class="container header-inner">
@@ -17,7 +17,7 @@
         <a class="brand-title" href="./" id="brand-link"><img class="brand-mark" src="logo.svg" alt="" width="36" height="36">InternHarness</a>
       </div>
       <div class="header-actions">
-        <button type="button" id="edit-prefs-btn" class="prefs-pill" aria-haspopup="dialog">
+        <button type="button" id="edit-prefs-btn" class="prefs-pill" aria-haspopup="dialog" aria-controls="onboarding-overlay">
           <span class="prefs-pill-text" id="prefs-pill-text">Edit preferences</span>
         </button>
         <nav class="view-nav" aria-label="Primary views">
@@ -29,17 +29,17 @@
           </button>
         </nav>
         <details id="actions-menu" class="actions-menu">
-          <summary class="nav-btn actions-menu-trigger" aria-label="More options">
+          <summary id="actions-menu-trigger" class="nav-btn actions-menu-trigger" aria-label="More options">
             <span aria-hidden="true">⋯</span>
           </summary>
-          <div class="actions-menu-panel" role="menu">
-            <button type="button" id="copy-link-btn" class="menu-item" role="menuitem">Copy link</button>
+          <div class="actions-menu-panel">
+            <button type="button" id="copy-link-btn" class="menu-item">Copy link</button>
             <label id="show-hidden-wrap" class="menu-item menu-check" hidden>
               <input type="checkbox" id="toggle-show-hidden">
               <span id="show-hidden-text">Show hidden</span>
             </label>
-            <button type="button" id="menu-export-json" class="menu-item" role="menuitem">Export My list (JSON)</button>
-            <button type="button" id="menu-export-csv" class="menu-item" role="menuitem">Export My list (CSV)</button>
+            <button type="button" id="menu-export-json" class="menu-item">Export My list (JSON)</button>
+            <button type="button" id="menu-export-csv" class="menu-item">Export My list (CSV)</button>
             <label class="menu-item menu-file">
               Import My list (JSON)
               <input type="file" id="menu-import-json" accept="application/json,.json" class="sr-only">
@@ -52,6 +52,7 @@
   </header>
 
   <main id="main-content" class="container main-content" tabindex="-1">
+    <p id="global-status" class="sr-only" role="status"></p>
     <p id="storage-warning" class="storage-warning" role="status" hidden></p>
     <section id="error-banner" class="error-banner" role="alert" hidden>
       <div class="error-banner-body">
@@ -77,7 +78,7 @@
               <button type="submit" class="btn btn-primary">Search</button>
             </div>
           </div>
-          <p id="feed-meta" class="feed-meta" aria-live="polite">Loading feed…</p>
+          <p id="feed-meta" class="feed-meta">Loading feed…</p>
           <p id="search-hint" class="search-hint" aria-live="polite" hidden></p>
         </div>
 
@@ -89,9 +90,9 @@
           </div>
 
           <div class="controls-right">
-            <div class="sort-switch" role="group" aria-label="Sort postings">
-              <button type="button" id="sort-newest" class="sort-btn" aria-pressed="true">Newest</button>
-              <button type="button" id="sort-best" class="sort-btn" aria-pressed="false">Best match</button>
+            <div class="sort-switch" role="radiogroup" aria-label="Sort postings">
+              <button type="button" id="sort-newest" class="sort-btn" role="radio" aria-checked="true">Newest</button>
+              <button type="button" id="sort-best" class="sort-btn" role="radio" aria-checked="false" tabindex="-1">Best match</button>
             </div>
             <button type="button" id="toggle-filters-btn" class="btn btn-secondary"
               aria-expanded="false" aria-controls="more-filters-sheet">
@@ -156,7 +157,7 @@
       </form>
 
       <div class="results-bar">
-        <p id="results-status" class="results-status" aria-live="polite">Loading postings…</p>
+        <p id="results-status" class="results-status" aria-live="polite" tabindex="-1">Loading postings…</p>
       </div>
 
       <section id="today-strip" class="today-strip" aria-labelledby="today-heading" hidden>
@@ -166,11 +167,12 @@
             <h2 id="today-heading">Posted today</h2>
             <span id="today-count" class="today-count"></span>
           </div>
-          <button type="button" id="today-toggle-btn" class="btn btn-ghost" hidden></button>
+          <button type="button" id="today-toggle-btn" class="btn btn-ghost" aria-expanded="false" aria-controls="today-list" hidden></button>
         </div>
         <ol role="list" id="today-list" class="posting-grid" aria-label="Internships posted today"></ol>
       </section>
 
+      <h2 class="sr-only">Matching postings</h2>
       <ol role="list" id="posting-list" class="posting-grid" aria-label="Matching internships"></ol>
 
       <div id="empty-feed" class="empty-state" hidden>
@@ -200,7 +202,7 @@
 
       <section id="agent-panel" class="agent-panel" aria-labelledby="agent-heading">
         <div class="agent-copy">
-          <h2 id="agent-heading">Let your AI make the shortlist.</h2>
+          <h2 id="agent-heading" tabindex="-1">Let your AI make the shortlist.</h2>
           <p>Rank roles, plan what to build next, and prepare your applications with the AI you already use.</p>
           <a class="shortlist-setup" href="https://github.com/arnoldokoye/internharness#use-it-with-your-ai">Set up InternHarness ↗</a>
         </div>
@@ -213,18 +215,19 @@
     </section>
 
     <section id="mylist-view" aria-label="My saved and applied internships" hidden>
+      <h2 class="sr-only">My list</h2>
       <div class="mylist-header">
         <div class="subtabs" role="tablist" aria-label="Tracker lists">
-          <button type="button" class="subtab is-active" data-tab="active" role="tab" aria-selected="true">
+          <button type="button" class="subtab is-active" id="tab-active" data-tab="active" role="tab" aria-selected="true" aria-controls="mylist-panel">
             Saved &amp; Applied <span id="tab-count-active" class="count-pill">0</span>
           </button>
-          <button type="button" class="subtab" data-tab="saved" role="tab" aria-selected="false">
+          <button type="button" class="subtab" id="tab-saved" data-tab="saved" role="tab" aria-selected="false" aria-controls="mylist-panel" tabindex="-1">
             Saved <span id="tab-count-saved" class="count-pill">0</span>
           </button>
-          <button type="button" class="subtab" data-tab="applied" role="tab" aria-selected="false">
+          <button type="button" class="subtab" id="tab-applied" data-tab="applied" role="tab" aria-selected="false" aria-controls="mylist-panel" tabindex="-1">
             Applied <span id="tab-count-applied" class="count-pill">0</span>
           </button>
-          <button type="button" class="subtab" data-tab="hidden" role="tab" aria-selected="false">
+          <button type="button" class="subtab" id="tab-hidden" data-tab="hidden" role="tab" aria-selected="false" aria-controls="mylist-panel" tabindex="-1">
             Hidden <span id="tab-count-hidden" class="count-pill">0</span>
           </button>
         </div>
@@ -239,21 +242,23 @@
         </div>
       </div>
 
-      <p id="mylist-feedback" class="mylist-feedback" aria-live="polite" hidden></p>
+      <div id="mylist-panel" role="tabpanel" aria-labelledby="tab-active" tabindex="0">
+        <p id="mylist-feedback" class="mylist-feedback" aria-live="polite" hidden></p>
 
-      <ol role="list" id="mylist-list" class="posting-grid" aria-label="Tracked postings"></ol>
+        <ol role="list" id="mylist-list" class="posting-grid" aria-label="Tracked postings"></ol>
 
-      <div id="empty-mylist" class="empty-state" hidden>
-        <p id="empty-mylist-msg">No saved or applied internships yet.</p>
-        <button type="button" id="back-to-feed-btn" class="btn btn-secondary">Browse feed</button>
+        <div id="empty-mylist" class="empty-state" hidden>
+          <p id="empty-mylist-msg">No saved or applied internships yet.</p>
+          <button type="button" id="back-to-feed-btn" class="btn btn-secondary">Browse feed</button>
+        </div>
       </div>
     </section>
   </main>
 
-  <div id="onboarding-overlay" class="onboarding-overlay" role="dialog" aria-modal="true" aria-labelledby="onboarding-title" hidden>
+  <div id="onboarding-overlay" class="onboarding-overlay" role="dialog" aria-modal="true" aria-labelledby="onboarding-title" aria-describedby="onboarding-subtitle" hidden>
     <div class="onboarding-card">
       <div class="onboarding-head">
-        <div class="onboarding-progress" id="onboarding-dots" aria-label="Onboarding progress">
+        <div class="onboarding-progress" id="onboarding-dots" aria-hidden="true">
           <span class="progress-dot is-active" data-step="0"></span>
           <span class="progress-dot" data-step="1"></span>
           <span class="progress-dot" data-step="2"></span>
@@ -279,7 +284,7 @@
   <footer class="site-footer">
     <div class="container footer-inner">
       <a id="repo-footer-link" href="https://github.com/arnoldokoye/internharness" target="_blank" rel="noopener noreferrer">
-        GitHub repository
+        GitHub repository <span class="sr-only">(opens in a new tab)</span>
       </a>
       <span class="footer-sep" aria-hidden="true">·</span>
       <span>US tech internships only. Free. No accounts. No tracking.</span>

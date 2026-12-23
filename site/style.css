@@ -81,9 +81,15 @@ select {
   outline-offset: 3px;
 }
 
-/* The onboarding heading takes focus so screen readers announce each step. It is not a control, so it gets no ring. */
+/* Headings and status text take focus only as landing spots after a view
+   change or a rerender, so screen readers announce where the user is.
+   They are not controls, so they get no ring. */
 .onboarding-title:focus,
-.onboarding-title:focus-visible {
+.onboarding-title:focus-visible,
+.main-content:focus,
+.results-status:focus,
+.agent-copy h2:focus,
+.posting-title:focus {
   outline: none;
 }
 
@@ -399,7 +405,8 @@ select {
   position: relative;
 }
 
-.file-label:focus-within {
+.file-label:focus-within,
+label.menu-item:focus-within {
   outline: 2px solid var(--text);
   outline-offset: 3px;
 }
@@ -572,7 +579,7 @@ select {
   color: var(--text);
 }
 
-.sort-btn[aria-pressed="true"] {
+.sort-btn[aria-checked="true"] {
   background: var(--text);
   color: var(--surface);
 }
@@ -1529,6 +1536,12 @@ select {
   border: 1px solid var(--border-strong);
   border-radius: var(--pill);
   background: var(--bg);
+  font-size: 0.88rem;
+}
+
+.ob-state-status {
+  margin: 0 0 10px;
+  color: var(--text-muted);
   font-size: 0.88rem;
 }
 
